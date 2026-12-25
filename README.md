@@ -1,0 +1,128 @@
+# CanonGate
+
+**A verification gate for AI video production.**
+
+AI video models cut corners. They fix the one fault you named and quietly
+break another settled element; they open on the wrong frame; they inherit
+faults from the reference image you handed them; and the agent presenting
+the result — human or AI — is tempted to list the faults and call that
+honesty. Naming a fault is not fixing it.
+
+CanonGate is the gate between *generated* and *presented*. It does not
+generate anything. It records what was settled **before** generation, what
+was actually inspected **afterwards**, and refuses to call a result PASS
+while any settled element is failed, unverified, or supported only by a
+claim instead of evidence.
+
+## Principles
+
+1. **Checklist before generation, not after.** Settled elements are written
+   down while they are still decisions, not reconstructed from the result.
+2. **Inspect the actual result, not the intention.** Full view first, then
+   detail. Frame zero itself — not frame one. Half-second frames around
+   every critical beat: halt, exit, leap, door, knock, embrace, transition.
+3. **Check every settled element, not only the one last named.** A fix that
+   trades away another settled element has failed.
+4. **References carry faults.** Inspect the reference before blaming the
+   model.
+5. **Evidence or unverified — and evidence has scope.** Evidence exists
+   != evidence supports the claim != claim verified. Every pass needs
+   evidence judged *sufficient* for an exact recorded claim, at a
+   recorded timestamp/frame/location. A pass without that is a claim,
+   and counts as unverified. Self-report is not verification.
+6. **Three verdicts, no softening.** `PASS`, `FAIL`, `WITHHOLD`. A result
+   that fails is regenerated, repaired, or plainly withheld — never
+   presented as the answer with faults listed.
+7. **Model, storyboard and prompt must agree** on beats, timings and scope
+   before anything is generated. An incorrect block model must not be
+   rendered. A recorded unresolved contradiction cannot pass.
+8. **Traceability.** Mandatory requirements map to settled elements;
+   unmapped mandatory requirements withhold.
+9. **Sampling honesty.** The record lists actual frames/timestamps
+   checked, strategy, scene boundaries and transitions. Sampled frames
+   passed is the claim — not a whole-clip guarantee.
+10. **Freeze binds approval.** `freeze` hash-binds checklist, evidence
+    and artifacts (prompt/storyboard/clip) into a manifest whose digest
+    travels in the report. Changed files do not inherit approval.
+
+## Quick start
+
+Requires Python 3.9+. Standard library only; no network, no telemetry,
+no keys.
+
+```bash
+# 1. Start a checklist for a scene — before generating anything
+python3 canongate.py init my-scene.json --scene clip-01 --title "Harbour at dawn"
+
+# 2. Edit my-scene.json: instruction (base / change / unchanged),
+#    requirements, settled elements mapped to them, critical beats,
+#    references, sampling record. Generate. Inspect: full view,
+#    frame zero, half-second beat frames, boundaries, transitions.
+
+# 3. Record what you actually saw. A pass requires evidence judged
+#    sufficient for an exact claim; --seal hash-locks the file.
+mkdir -p frames && printf 'frame-bytes' > frames/frame-0000.png
+python3 canongate.py mark my-scene.json --element element-1 \
+    --status pass --evidence frames/frame-0000.png --seal \
+    --claim "Settled element holds at frame zero" \
+    --location "t=0.0s frame 0" --sufficiency sufficient
+
+# 4. Ask the gate (--verify-evidence enforces the hash-locks).
+#    A fresh checklist withholds until every section is inspected.
+python3 canongate.py check my-scene.json --verify-evidence || true
+
+# 5. Freeze approval to exact hashes, then produce the report
+#    that travels with the clip (it names the manifest digest).
+python3 canongate.py freeze my-scene.json
+python3 canongate.py report examples/lighthouse-keeper.json -o my-scene-gate-report.md
+```
+
+Exit codes: `0` = PASS, `1` = FAIL or WITHHOLD, `2` = invalid checklist —
+so the gate drops straight into scripts and CI.
+
+Try the worked example (a fictional lighthouse keeper):
+
+```bash
+python3 canongate.py check examples/lighthouse-keeper.json
+python3 canongate.py report examples/lighthouse-keeper.json
+```
+
+Run the tests:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+## What the gate refuses
+
+- PASS with any settled element marked `fail` → **FAIL**
+- PASS with any settled element `unverified` → **WITHHOLD**
+- PASS claimed without evidence → counts as unverified → **WITHHOLD**
+- PASS with frame zero missing or uninspected → **WITHHOLD**
+- PASS with no critical beats listed, no reference fault-check, no
+  model/storyboard/prompt consistency check, or no failure patterns
+  checked → **WITHHOLD**
+- PASS with evidence that exists but is not judged sufficient for an
+  exact claim → **WITHHOLD** (exists != supports != verified)
+- PASS with a mandatory requirement unmapped to any settled element
+  → **WITHHOLD**
+- PASS with an unresolved storyboard/prompt/model contradiction
+  → **FAIL**
+- Approval inherited after evidence, prompt, artifact or checklist
+  changed post-freeze → **FAIL**; tampered manifest → **FAIL**
+- Evidence paths escaping the project (traversal/symlink) → rejected
+- Manual WITHHOLD→PASS override without sufficient evidence →
+  rejected transition, file unchanged
+
+See [DESIGN.md](DESIGN.md) for the checklist schema, the inspection
+protocol, and the failure-pattern catalog.
+
+## Status
+
+Version 0.2.0, local-first. The checklist format and verdict rules are the
+product; the CLI is deliberately small. Independent reviews are recorded
+in `docs/reviews/`.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).

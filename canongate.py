@@ -1,0 +1,886 @@
+#!/usr/bin/env python3
+"""CanonGate — a verification gate for AI video production.
+
+CanonGate does not generate anything. It records what was settled before
+generation, what was actually inspected afterwards, and refuses to call a
+result PASS while any settled element is failed, unverified, or supported
+only by a claim instead of sufficient evidence.
+
+Evidence exists != evidence supports the claim != claim verified.
+A pass requires evidence judged sufficient for the exact claim recorded.
+
+Python standard library only. No network, no telemetry, no keys.
+
+Commands:
+    init    create a blank checklist JSON
+    check   validate a checklist and print the gate verdict
+    report  write a Markdown gate report
+    mark    record a pass/fail/unverified verdict for one settled element
+    freeze  bind approval to checklist/evidence/artifact hashes (manifest)
+
+Exit codes:
+    0  gate verdict PASS (or command succeeded)
+    1  gate verdict FAIL or WITHHOLD
+    2  checklist invalid / usage error / rejected transition
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+VERSION = "0.2.0"
+SCHEMA_VERSION = "0.2"
+STATUSES = ("pass", "fail", "unverified")
+SUFFICIENCY = ("sufficient", "insufficient", "unjudged")
+EVIDENCE_TYPES = ("frame", "clip", "contact-sheet", "log", "note", "diff", "other")
+
+FAILURE_PATTERNS = (
+    "generate-first-check-after",
+    "trading-settled-elements",
+    "checking-the-wrong-sample",
+    "reference-carries-the-fault",
+    "words-doing-an-images-job",
+    "compression-by-deletion",
+    "changing-more-than-was-named",
+    "invented-identity-or-expression",
+    "self-report-as-verification",
+    "mechanism-accumulation",
+)
+
+
+def _is_str(v):
+    return isinstance(v, str)
+
+
+def _is_hash(v):
+    return _is_str(v) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
+
+
+def _canonical(obj) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _sha_bytes(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def blank_checklist(scene_id="scene-001", title=""):
+    return {
+        "canongate": SCHEMA_VERSION,
+        "scene": {"id": scene_id, "title": title,
+                  "instruction": {"base": "", "change": "", "unchanged": []}},
+        "requirements": [
+            {"id": "req-1", "description": "Describe the mandatory requirement",
+             "mandatory": True, "source": ""}
+        ],
+        "settled_elements": [
+            {"id": "element-1", "description": "Describe the settled element",
+             "category": "staging", "status": "unverified", "evidence": "",
+             "evidence_items": [], "requirement_ids": ["req-1"],
+             "storyboard_ref": "", "prompt_ref": "", "note": ""}
+        ],
+        "inspection": {
+            "full_view": {"status": "unverified", "evidence": "", "evidence_items": [], "note": ""},
+            "frame_zero": {"status": "unverified", "evidence": "", "evidence_items": [], "note": ""},
+            "beats": [],
+            "sampling": {"strategy": "", "frames_checked": [],
+                         "scene_boundaries_checked": False,
+                         "transitions_checked": False, "note": ""},
+        },
+        "references": [],
+        "consistency": {
+            "model_storyboard_prompt": {"status": "unverified", "evidence": "",
+                                        "evidence_items": [], "note": ""},
+            "contradictions": [],
+        },
+        "artifacts": {},
+        "failure_patterns_checked": [],
+    }
+
+
+# ---------------------------------------------------------------- validation
+
+def _check_reference(ref, where, errors):
+    if not _is_str(ref):
+        errors.append(f"{where}: must be a string")
+        return
+    if not ref.strip():
+        return
+    p = Path(ref)
+    if p.is_absolute() or ".." in p.parts:
+        errors.append(f"{where}: path traversal / absolute path rejected: {ref!r}")
+
+
+def _check_evidence_items(block, where, errors):
+    items = block.get("evidence_items", [])
+    if not isinstance(items, list):
+        errors.append(f"{where}.evidence_items: must be a list")
+        return
+    seen = set()
+    for i, item in enumerate(items):
+        w = f"{where}.evidence_items[{i}]"
+        if not isinstance(item, dict):
+            errors.append(f"{w}: must be an object")
+            continue
+        iid = item.get("id")
+        if not _is_str(iid) or not iid.strip():
+            errors.append(f"{w}.id: required non-empty string")
+        elif iid in seen:
+            errors.append(f"{w}.id: duplicate evidence id {iid!r}")
+        else:
+            seen.add(iid)
+        _check_reference(item.get("reference", ""), f"{w}.reference", errors)
+        if item.get("type", "other") not in EVIDENCE_TYPES:
+            errors.append(f"{w}.type: must be one of {EVIDENCE_TYPES}")
+        for f in ("claim", "location"):
+            if f in item and not _is_str(item[f]):
+                errors.append(f"{w}.{f}: must be a string")
+        if item.get("sufficiency", "unjudged") not in SUFFICIENCY:
+            errors.append(f"{w}.sufficiency: must be one of {SUFFICIENCY}")
+        if item.get("sha256") is not None and not _is_hash(item["sha256"]):
+            errors.append(f"{w}.sha256: must be 64 lowercase hex chars")
+
+
+def _check_status_block(block, where, errors):
+    if not isinstance(block, dict):
+        errors.append(f"{where}: must be an object")
+        return
+    if block.get("status") not in STATUSES:
+        errors.append(f"{where}.status: must be one of {STATUSES}, got {block.get('status')!r}")
+    for f in ("evidence", "note"):
+        if f in block and not _is_str(block[f]):
+            errors.append(f"{where}.{f}: must be a string")
+    _check_reference(block.get("evidence", ""), f"{where}.evidence", errors)
+    if block.get("evidence_sha256") is not None and not _is_hash(block["evidence_sha256"]):
+        errors.append(f"{where}.evidence_sha256: must be 64 lowercase hex chars")
+    _check_evidence_items(block, where, errors)
+
+
+def validate(data):
+    errors = []
+    if not isinstance(data, dict):
+        return ["checklist: top level must be a JSON object"]
+    if data.get("canongate") != SCHEMA_VERSION:
+        errors.append(f"canongate: must be {SCHEMA_VERSION!r}, got {data.get('canongate')!r}")
+    scene = data.get("scene")
+    if not isinstance(scene, dict):
+        errors.append("scene: must be an object")
+    else:
+        if not _is_str(scene.get("id")) or not scene["id"].strip():
+            errors.append("scene.id: required non-empty string")
+        ins = scene.get("instruction")
+        if not isinstance(ins, dict):
+            errors.append("scene.instruction: must be an object")
+        else:
+            for f in ("base", "change"):
+                if not _is_str(ins.get(f)):
+                    errors.append(f"scene.instruction.{f}: must be a string")
+            if not isinstance(ins.get("unchanged"), list) or not all(_is_str(x) for x in ins["unchanged"]):
+                errors.append("scene.instruction.unchanged: must be a list of strings")
+
+    req_ids = set()
+    reqs = data.get("requirements", [])
+    if not isinstance(reqs, list):
+        errors.append("requirements: must be a list")
+        reqs = []
+    for i, r in enumerate(reqs):
+        w = f"requirements[{i}]"
+        if not isinstance(r, dict):
+            errors.append(f"{w}: must be an object"); continue
+        rid = r.get("id")
+        if not _is_str(rid) or not rid.strip():
+            errors.append(f"{w}.id: required non-empty string")
+        elif rid in req_ids:
+            errors.append(f"{w}.id: duplicate/conflicting requirement id {rid!r}")
+        else:
+            req_ids.add(rid)
+        if not _is_str(r.get("description")) or not r["description"].strip():
+            errors.append(f"{w}.description: required non-empty string")
+        if "mandatory" in r and not isinstance(r["mandatory"], bool):
+            errors.append(f"{w}.mandatory: must be a boolean")
+
+    elements = data.get("settled_elements")
+    if not isinstance(elements, list):
+        errors.append("settled_elements: must be a list")
+    else:
+        seen = {}
+        for i, el in enumerate(elements):
+            w = f"settled_elements[{i}]"
+            if not isinstance(el, dict):
+                errors.append(f"{w}: must be an object"); continue
+            eid = el.get("id")
+            if not _is_str(eid) or not eid.strip():
+                errors.append(f"{w}.id: required non-empty string")
+            elif eid in seen:
+                errors.append(f"{w}.id: duplicate/conflicting element id {eid!r}")
+            else:
+                seen[eid] = el
+            if not _is_str(el.get("description")) or not el["description"].strip():
+                errors.append(f"{w}.description: required non-empty string")
+            _check_status_block(el, w, errors)
+            mapped = el.get("requirement_ids", [])
+            if not isinstance(mapped, list) or not all(_is_str(x) for x in mapped):
+                errors.append(f"{w}.requirement_ids: must be a list of strings")
+            else:
+                for rid in mapped:
+                    if req_ids and rid not in req_ids:
+                        errors.append(f"{w}.requirement_ids: unknown requirement {rid!r}")
+            for f in ("storyboard_ref", "prompt_ref"):
+                if f in el and not _is_str(el[f]):
+                    errors.append(f"{w}.{f}: must be a string")
+
+    inspection = data.get("inspection")
+    if not isinstance(inspection, dict):
+        errors.append("inspection: must be an object")
+    else:
+        for k in ("full_view", "frame_zero"):
+            if k in inspection:
+                _check_status_block(inspection[k], f"inspection.{k}", errors)
+        beats = inspection.get("beats", [])
+        if not isinstance(beats, list):
+            errors.append("inspection.beats: must be a list")
+        else:
+            for i, b in enumerate(beats):
+                w = f"inspection.beats[{i}]"
+                if not isinstance(b, dict):
+                    errors.append(f"{w}: must be an object"); continue
+                t = b.get("time_s")
+                if not isinstance(t, (int, float)) or isinstance(t, bool) or t < 0:
+                    errors.append(f"{w}.time_s: must be a number >= 0")
+                if not _is_str(b.get("label")) or not b["label"].strip():
+                    errors.append(f"{w}.label: required non-empty string")
+                _check_status_block(b, w, errors)
+        sampling = inspection.get("sampling")
+        if sampling is not None:
+            if not isinstance(sampling, dict):
+                errors.append("inspection.sampling: must be an object")
+            else:
+                frames = sampling.get("frames_checked", [])
+                if not isinstance(frames, list):
+                    errors.append("inspection.sampling.frames_checked: must be a list")
+                else:
+                    for i, fr in enumerate(frames):
+                        w = f"inspection.sampling.frames_checked[{i}]"
+                        if not isinstance(fr, dict):
+                            errors.append(f"{w}: must be an object"); continue
+                        t = fr.get("time_s")
+                        if not isinstance(t, (int, float)) or isinstance(t, bool) or t < 0:
+                            errors.append(f"{w}.time_s: must be a number >= 0")
+
+    refs = data.get("references", [])
+    if not isinstance(refs, list):
+        errors.append("references: must be a list")
+    else:
+        seen = set()
+        for i, r in enumerate(refs):
+            w = f"references[{i}]"
+            if not isinstance(r, dict):
+                errors.append(f"{w}: must be an object"); continue
+            if not _is_str(r.get("id")) or not r["id"].strip():
+                errors.append(f"{w}.id: required non-empty string")
+            elif r["id"] in seen:
+                errors.append(f"{w}.id: duplicate reference id {r['id']!r}")
+            else:
+                seen.add(r["id"])
+            _check_status_block(r, w, errors)
+
+    consistency = data.get("consistency")
+    if not isinstance(consistency, dict):
+        errors.append("consistency: must be an object")
+    else:
+        if "model_storyboard_prompt" in consistency:
+            _check_status_block(consistency["model_storyboard_prompt"],
+                                "consistency.model_storyboard_prompt", errors)
+        contradictions = consistency.get("contradictions", [])
+        if not isinstance(contradictions, list):
+            errors.append("consistency.contradictions: must be a list")
+        else:
+            for i, c in enumerate(contradictions):
+                w = f"consistency.contradictions[{i}]"
+                if not isinstance(c, dict):
+                    errors.append(f"{w}: must be an object"); continue
+                if c.get("status") not in ("unresolved", "resolved"):
+                    errors.append(f"{w}.status: must be unresolved|resolved")
+                if not _is_str(c.get("description")) or not c["description"].strip():
+                    errors.append(f"{w}.description: required non-empty string")
+
+    artifacts = data.get("artifacts", {})
+    if not isinstance(artifacts, dict):
+        errors.append("artifacts: must be an object")
+    else:
+        for name, art in artifacts.items():
+            w = f"artifacts.{name}"
+            if not isinstance(art, dict):
+                errors.append(f"{w}: must be an object"); continue
+            _check_reference(art.get("reference", ""), f"{w}.reference", errors)
+            if art.get("sha256") is not None and not _is_hash(art["sha256"]):
+                errors.append(f"{w}.sha256: must be 64 lowercase hex chars")
+
+    freeze = data.get("freeze")
+    if freeze is not None:
+        if not isinstance(freeze, dict):
+            errors.append("freeze: must be an object")
+        elif not _is_hash(freeze.get("manifest_sha256")):
+            errors.append("freeze.manifest_sha256: must be 64 lowercase hex chars")
+
+    patterns = data.get("failure_patterns_checked", [])
+    if not isinstance(patterns, list) or not all(_is_str(p) for p in patterns):
+        errors.append("failure_patterns_checked: must be a list of strings")
+    else:
+        for p in patterns:
+            if p not in FAILURE_PATTERNS:
+                errors.append(f"failure_patterns_checked: unknown pattern {p!r}")
+    return errors
+
+
+# ---------------------------------------------------------------- gate
+
+def _sufficient_items(block):
+    return [it for it in block.get("evidence_items") or []
+            if it.get("sufficiency") == "sufficient"
+            and (it.get("reference") or "").strip()
+            and (it.get("claim") or "").strip()]
+
+
+def _effective_status(block):
+    status = block.get("status", "unverified")
+    if status == "pass":
+        if not (block.get("evidence") or "").strip() and not block.get("evidence_items"):
+            return "unverified", "marked pass with no evidence (evidence-or-unverified)"
+        if not _sufficient_items(block):
+            return "unverified", ("evidence exists but none judged sufficient for an "
+                                  "exact claim (exists != supports != verified)")
+    return status, None
+
+
+def _resolve_within(base: Path, ref: str):
+    """Resolve ref under base; return Path or None if it escapes (incl. symlink)."""
+    base_r = Path(base).resolve()
+    target = (base_r / ref)
+    try:
+        resolved = target.resolve()
+    except OSError:
+        return None
+    if resolved != base_r and base_r not in resolved.parents:
+        return None
+    return resolved
+
+
+def _all_blocks(data):
+    blocks = []
+    for el in data.get("settled_elements") or []:
+        blocks.append((f"settled element {el['id']!r}", el))
+    ins = data.get("inspection") or {}
+    for k in ("full_view", "frame_zero"):
+        if ins.get(k) is not None:
+            blocks.append((f"inspection.{k}", ins[k]))
+    for b in ins.get("beats") or []:
+        blocks.append((f"beat {b['label']!r} at {b['time_s']}s", b))
+    for r in data.get("references") or []:
+        blocks.append((f"reference {r['id']!r} fault check", r))
+    cons = (data.get("consistency") or {}).get("model_storyboard_prompt")
+    if cons is not None:
+        blocks.append(("consistency.model_storyboard_prompt", cons))
+    return blocks
+
+
+def checklist_digest(data) -> str:
+    body = {k: v for k, v in data.items() if k != "freeze"}
+    return _sha_bytes(_canonical(body))
+
+
+def manifest_body(data, base=None):
+    evidence = {}
+    for where, block in _all_blocks(data):
+        for item in block.get("evidence_items") or []:
+            ref = (item.get("reference") or "").strip()
+            if ref:
+                evidence[ref] = item.get("sha256")
+        legacy = (block.get("evidence") or "").strip()
+        if legacy and block.get("evidence_sha256"):
+            evidence[legacy] = block["evidence_sha256"]
+    artifacts = {name: {"reference": art.get("reference", ""), "sha256": art.get("sha256")}
+                 for name, art in (data.get("artifacts") or {}).items()}
+    return {"canongate_version": VERSION, "schema": SCHEMA_VERSION,
+            "scene_id": (data.get("scene") or {}).get("id", ""),
+            "checklist_sha256": checklist_digest(data),
+            "evidence_sha256": evidence, "artifacts": artifacts}
+
+
+def freeze_manifest(data):
+    body = manifest_body(data)
+    manifest = dict(body)
+    manifest["manifest_sha256"] = _sha_bytes(_canonical(body))
+    return manifest
+
+
+def gate(data, verify_base=None):
+    failures, withholds = [], []
+
+    def verify_file(where, ref, digest):
+        target = _resolve_within(Path(verify_base), ref)
+        if target is None:
+            failures.append(f"{where}: evidence path escapes project (traversal/symlink): {ref}")
+            return
+        if not target.is_file():
+            failures.append(f"{where}: evidence file missing: {ref}")
+        elif digest and _sha_bytes(target.read_bytes()) != digest:
+            failures.append(f"{where}: evidence hash mismatch: {ref} changed since sealed/frozen")
+
+    def record(where, block):
+        status, reason = _effective_status(block)
+        if status == "fail":
+            failures.append(f"{where}: FAIL" + (f" — {reason}" if reason else ""))
+        elif status == "unverified":
+            withholds.append(f"{where}: unverified" + (f" — {reason}" if reason else ""))
+        elif verify_base is not None:
+            sealed = False
+            for item in _sufficient_items(block):
+                ref = item["reference"].strip()
+                if not item.get("sha256"):
+                    withholds.append(f"{where}: sufficient evidence {ref!r} without sha256 "
+                                     "(hash-lock required in verify mode)")
+                else:
+                    sealed = True
+                    verify_file(where, ref, item["sha256"])
+            legacy = (block.get("evidence") or "").strip()
+            if legacy and block.get("evidence_sha256"):
+                sealed = True
+                verify_file(where, legacy, block["evidence_sha256"])
+            if not sealed and not _sufficient_items(block):
+                withholds.append(f"{where}: pass without hash-locked evidence")
+
+    elements = data.get("settled_elements") or []
+    if not elements:
+        withholds.append("settled_elements: empty — nothing was settled, so nothing can pass")
+    for el in elements:
+        record(f"settled element {el['id']!r}", el)
+
+    # Requirement traceability
+    mapped = set()
+    for el in elements:
+        mapped.update(el.get("requirement_ids") or [])
+    for req in data.get("requirements") or []:
+        if req.get("mandatory", True) and req["id"] not in mapped:
+            withholds.append(f"requirement {req['id']!r}: mandatory but unmapped to any "
+                             "settled element (traceability)")
+
+    ins = data.get("inspection") or {}
+    if ins.get("full_view") is None:
+        withholds.append("inspection.full_view: missing — inspect whole result before detail")
+    else:
+        record("inspection.full_view", ins["full_view"])
+    if ins.get("frame_zero") is None:
+        withholds.append("inspection.frame_zero: missing — frame zero itself must be inspected")
+    else:
+        record("inspection.frame_zero", ins["frame_zero"])
+    beats = ins.get("beats") or []
+    if not beats:
+        withholds.append("inspection.beats: empty — list critical beats and inspect "
+                         "half-second frames around each")
+    for b in beats:
+        record(f"beat {b['label']!r} at {b['time_s']}s", b)
+
+    sampling = ins.get("sampling")
+    if not sampling:
+        withholds.append("inspection.sampling: missing — record actual frames/timestamps "
+                         "checked and sampling strategy")
+    else:
+        if not (sampling.get("strategy") or "").strip():
+            withholds.append("inspection.sampling.strategy: missing")
+        if not sampling.get("frames_checked"):
+            withholds.append("inspection.sampling.frames_checked: empty — no sampled "
+                             "frames recorded")
+        if not sampling.get("scene_boundaries_checked"):
+            withholds.append("inspection.sampling.scene_boundaries_checked: not checked")
+        if not sampling.get("transitions_checked"):
+            withholds.append("inspection.sampling.transitions_checked: not checked")
+
+    for r in data.get("references") or []:
+        record(f"reference {r['id']!r} fault check", r)
+
+    cons = (data.get("consistency") or {}).get("model_storyboard_prompt")
+    if cons is None:
+        withholds.append("consistency.model_storyboard_prompt: missing")
+    else:
+        record("consistency.model_storyboard_prompt", cons)
+    for c in (data.get("consistency") or {}).get("contradictions") or []:
+        if c.get("status") == "unresolved":
+            failures.append(f"contradiction {c.get('id', '?')!r}: unresolved — "
+                            f"{c.get('description', '')} (storyboard/prompt/model "
+                            "contradiction cannot pass)")
+
+    if not data.get("failure_patterns_checked"):
+        withholds.append("failure_patterns_checked: empty — check against failure-pattern catalog")
+
+    # Freeze / manifest integrity
+    freeze = data.get("freeze")
+    if freeze:
+        body = {k: v for k, v in freeze.items() if k != "manifest_sha256"}
+        if _sha_bytes(_canonical(body)) != freeze.get("manifest_sha256"):
+            failures.append("freeze manifest: digest mismatch — manifest tampered")
+        else:
+            if freeze.get("checklist_sha256") != checklist_digest(data):
+                failures.append("freeze: checklist/prompt/evidence record changed after "
+                                "freeze — approval does not transfer; re-freeze required")
+            if verify_base is not None:
+                for ref, digest in (freeze.get("evidence_sha256") or {}).items():
+                    if digest:
+                        verify_file("freeze evidence", ref, digest)
+                for name, art in (freeze.get("artifacts") or {}).items():
+                    ref = (art.get("reference") or "").strip()
+                    if ref and art.get("sha256"):
+                        verify_file(f"freeze artifact {name!r}", ref, art["sha256"])
+                    elif ref and not art.get("sha256"):
+                        withholds.append(f"freeze artifact {name!r}: no sha256 recorded")
+
+    verdict = "FAIL" if failures else ("WITHHOLD" if withholds else "PASS")
+    # Dedupe preserve order
+    failures = list(dict.fromkeys(failures))
+    withholds = list(dict.fromkeys(withholds))
+    return {"verdict": verdict, "failures": failures, "withholds": withholds,
+            "version": VERSION,
+            "manifest_sha256": (freeze or {}).get("manifest_sha256")}
+
+
+# ---------------------------------------------------------------- report
+
+def _status_line(block):
+    status, reason = _effective_status(block)
+    parts = [status.upper()]
+    for item in block.get("evidence_items") or []:
+        parts.append(f"evidence[{item.get('id')}]: `{item.get('reference')}` "
+                     f"({item.get('type')}, {item.get('location')}) "
+                     f"claim: {item.get('claim')} — sufficiency: {item.get('sufficiency')}")
+    if (block.get("evidence") or "").strip():
+        parts.append(f"evidence: `{block['evidence'].strip()}`")
+    if (block.get("note") or "").strip():
+        parts.append(block["note"].strip())
+    if reason:
+        parts.append(f"({reason})")
+    return " — ".join(parts)
+
+
+def render_report(data, result):
+    scene = data.get("scene") or {}
+    ins = scene.get("instruction") or {}
+    lines = [f"# CanonGate report — {scene.get('id', '?')}", "",
+             f"CanonGate version: {VERSION} (schema {SCHEMA_VERSION})", ""]
+    if scene.get("title"):
+        lines += [f"**Scene:** {scene['title']}", ""]
+    freeze = data.get("freeze")
+    if freeze:
+        lines += [f"Frozen manifest SHA-256: `{freeze.get('manifest_sha256')}`",
+                  f"Frozen checklist SHA-256: `{freeze.get('checklist_sha256')}`",
+                  f"Frozen CanonGate version: {freeze.get('canongate_version')}", ""]
+    else:
+        lines += ["Not frozen: approval is not bound to artifact hashes. "
+                  "Run `freeze` before relying on this report.", ""]
+    lines += [f"## Verdict: {result['verdict']}", ""]
+    if result["verdict"] == "PASS":
+        lines += ["Every settled element passed with sufficient evidence for its exact "
+                  "claim, mandatory requirements are mapped, sampled frames passed, "
+                  "and no unresolved contradiction is recorded.",
+                  "",
+                  "**Sampling honesty:** this PASS covers the sampled frames/timestamps "
+                  "listed below. It is not a guarantee that every frame of the whole "
+                  "clip is correct. Evidence exists != evidence supports != verified; "
+                  "sufficiency judgements are recorded per claim.", ""]
+    if result["failures"]:
+        lines += ["### Failures", ""] + [f"- {x}" for x in result["failures"]] + [""]
+    if result["withholds"]:
+        lines += ["### Withheld (unverified)", ""] + [f"- {x}" for x in result["withholds"]] + [""]
+    lines += ["## Instruction", "",
+              f"- **Base / source:** {ins.get('base') or '(not recorded)'}",
+              f"- **Change:** {ins.get('change') or '(not recorded)'}",
+              "- **Must remain unchanged:** " + (", ".join(ins.get("unchanged") or []) or "(not recorded)"),
+              "", "## Requirements (traceability)", ""]
+    reqs = data.get("requirements") or []
+    mapped = {}
+    for el in data.get("settled_elements") or []:
+        for rid in el.get("requirement_ids") or []:
+            mapped.setdefault(rid, []).append(el["id"])
+    if reqs:
+        for r in reqs:
+            lines.append(f"- `{r['id']}` {'mandatory' if r.get('mandatory', True) else 'optional'}: "
+                         f"{r['description']} — mapped to: {', '.join(mapped.get(r['id'], [])) or 'UNMAPPED'}")
+    else:
+        lines.append("- (none recorded)")
+    lines += ["", "## Settled elements", ""]
+    elements = data.get("settled_elements") or []
+    if elements:
+        for el in elements:
+            trace = []
+            if el.get("requirement_ids"):
+                trace.append("requirements: " + ",".join(el["requirement_ids"]))
+            if el.get("storyboard_ref"):
+                trace.append(f"storyboard: {el['storyboard_ref']}")
+            if el.get("prompt_ref"):
+                trace.append(f"prompt: {el['prompt_ref']}")
+            lines.append(f"- `{el['id']}` {el['description']} — {_status_line(el)}"
+                         + (f" [{'; '.join(trace)}]" if trace else ""))
+    else:
+        lines.append("- (none recorded)")
+    inspection = data.get("inspection") or {}
+    lines += ["", "## Inspection (sampled)", ""]
+    for k, label in (("full_view", "Full view"), ("frame_zero", "Frame zero")):
+        block = inspection.get(k)
+        lines.append(f"- **{label}:** " + (_status_line(block) if block else "MISSING"))
+    beats = inspection.get("beats") or []
+    if beats:
+        for b in beats:
+            lines.append(f"- **Beat {b['label']} @ {b['time_s']}s:** {_status_line(b)}")
+    else:
+        lines.append("- **Critical beats:** none recorded")
+    sampling = inspection.get("sampling") or {}
+    lines += ["", "### Sampling record", "",
+              f"- Strategy: {sampling.get('strategy') or '(not recorded)'}",
+              f"- Scene boundaries checked: {bool(sampling.get('scene_boundaries_checked'))}",
+              f"- Transitions checked: {bool(sampling.get('transitions_checked'))}",
+              "- Frames/timestamps actually checked:"]
+    frames = sampling.get("frames_checked") or []
+    if frames:
+        for fr in frames:
+            lines.append(f"  - {fr.get('time_s')}s {fr.get('label', '')}".rstrip())
+    else:
+        lines.append("  - (none recorded)")
+    lines += ["", "Sampled frames passed is the claim; the whole clip is not thereby guaranteed.", "",
+              "## References checked for carried faults", ""]
+    refs = data.get("references") or []
+    lines += [f"- `{r['id']}` — {_status_line(r)}" for r in refs] or ["- (none recorded)"]
+    cons = (data.get("consistency") or {}).get("model_storyboard_prompt")
+    lines += ["", "## Three-way consistency (model / storyboard / prompt)", "",
+              "- " + (_status_line(cons) if cons else "MISSING")]
+    contradictions = (data.get("consistency") or {}).get("contradictions") or []
+    if contradictions:
+        lines += ["", "### Contradictions", ""]
+        for c in contradictions:
+            lines.append(f"- `{c.get('id', '?')}` {c.get('status')}: {c.get('description')}")
+    lines += ["", "## Failure patterns checked", ""]
+    patterns = data.get("failure_patterns_checked") or []
+    lines += [f"- `{p}`" for p in patterns] or ["- (none recorded)"]
+    lines.append("")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- IO / commands
+
+def load_checklist(path: Path):
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return None, [f"cannot read {path}: {exc}"]
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return None, [f"{path}: invalid JSON (partial/interrupted state never passes) — {exc}"]
+    return data, validate(data)
+
+
+def atomic_write(path: Path, text: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _print_errors(errors):
+    for e in errors:
+        print(f"invalid: {e}", file=sys.stderr)
+
+
+def cmd_init(args):
+    path = Path(args.path)
+    if path.exists() and not args.force:
+        print(f"refusing to overwrite {path} (use --force)", file=sys.stderr)
+        return 2
+    atomic_write(path, json.dumps(blank_checklist(args.scene, args.title), indent=2) + "\n")
+    print(f"wrote blank checklist to {path}")
+    print("Fill in instruction, requirements and settled elements BEFORE generating.")
+    return 0
+
+
+def cmd_check(args):
+    data, errors = load_checklist(Path(args.path))
+    if errors:
+        _print_errors(errors); return 2
+    result = gate(data, verify_base=Path(args.path).parent if args.verify_evidence else None)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"verdict: {result['verdict']}")
+        if result.get("manifest_sha256"):
+            print(f"manifest_sha256: {result['manifest_sha256']}")
+        for x in result["failures"]:
+            print(f"  FAIL     {x}")
+        for x in result["withholds"]:
+            print(f"  WITHHOLD {x}")
+    return 0 if result["verdict"] == "PASS" else 1
+
+
+def cmd_report(args):
+    data, errors = load_checklist(Path(args.path))
+    if errors:
+        _print_errors(errors); return 2
+    result = gate(data, verify_base=Path(args.path).parent if args.verify_evidence else None)
+    report = render_report(data, result)
+    if args.output:
+        atomic_write(Path(args.output), report)
+        print(f"wrote {args.output} (verdict: {result['verdict']})")
+    else:
+        print(report)
+    return 0 if result["verdict"] == "PASS" else 1
+
+
+def cmd_mark(args):
+    path = Path(args.path)
+    data, errors = load_checklist(path)
+    if errors:
+        _print_errors(errors); return 2
+    for el in data.get("settled_elements") or []:
+        if el["id"] != args.element:
+            continue
+        # Build prospective state; reject invalid transitions without writing.
+        import copy
+        new_el = copy.deepcopy(el)
+        new_el["status"] = args.status
+        if args.evidence is not None:
+            new_el["evidence"] = args.evidence
+            item = {"id": args.evidence_id or f"ev-{len(new_el.get('evidence_items') or []) + 1}",
+                    "reference": args.evidence, "type": args.evidence_type,
+                    "claim": args.claim or "", "location": args.location or "",
+                    "sufficiency": args.sufficiency}
+            if args.seal:
+                target = _resolve_within(path.parent, args.evidence)
+                if target is None:
+                    print("cannot seal: evidence path escapes project", file=sys.stderr); return 2
+                if not target.is_file():
+                    print(f"cannot seal: evidence file not found: {args.evidence}", file=sys.stderr); return 2
+                digest = _sha_bytes(target.read_bytes())
+                item["sha256"] = digest
+                new_el["evidence_sha256"] = digest
+            items = [it for it in new_el.get("evidence_items") or [] if it.get("id") != item["id"]]
+            items.append(item)
+            new_el["evidence_items"] = items
+        elif args.seal:
+            evidence = (new_el.get("evidence") or "").strip()
+            target = _resolve_within(path.parent, evidence) if evidence else None
+            if target is None or not target.is_file():
+                print(f"cannot seal: evidence file not found within project: {evidence}", file=sys.stderr); return 2
+            new_el["evidence_sha256"] = _sha_bytes(target.read_bytes())
+        if args.note is not None:
+            new_el["note"] = args.note
+        if args.status == "pass" and not _sufficient_items(new_el):
+            print("rejected transition: pass requires evidence judged sufficient for an "
+                  "exact claim (--evidence --claim --location --sufficiency sufficient). "
+                  "WITHHOLD cannot be manually overridden to PASS.", file=sys.stderr)
+            return 2
+        el.clear(); el.update(new_el)
+        # Any edit after freeze invalidates freeze explicitly.
+        if "freeze" in data:
+            del data["freeze"]
+            print("note: freeze removed — checklist changed after freeze; re-freeze required")
+        atomic_write(path, json.dumps(data, indent=2) + "\n")
+        print(f"{args.element}: {args.status}")
+        return 0
+    print(f"no settled element with id {args.element!r}", file=sys.stderr)
+    return 2
+
+
+def cmd_freeze(args):
+    path = Path(args.path)
+    data, errors = load_checklist(path)
+    if errors:
+        _print_errors(errors); return 2
+    # Fill artifact/evidence hashes from disk where references exist.
+    base = path.parent
+    for name, art in (data.get("artifacts") or {}).items():
+        ref = (art.get("reference") or "").strip()
+        if ref:
+            target = _resolve_within(base, ref)
+            if target is None:
+                print(f"cannot freeze: artifact {name!r} escapes project: {ref}", file=sys.stderr); return 2
+            if not target.is_file():
+                print(f"cannot freeze: artifact {name!r} missing: {ref}", file=sys.stderr); return 2
+            art["sha256"] = _sha_bytes(target.read_bytes())
+    for _where, block in _all_blocks(data):
+        for item in block.get("evidence_items") or []:
+            ref = (item.get("reference") or "").strip()
+            if ref and item.get("sufficiency") == "sufficient":
+                target = _resolve_within(base, ref)
+                if target is None:
+                    print(f"cannot freeze: evidence escapes project: {ref}", file=sys.stderr); return 2
+                if target.is_file():
+                    item["sha256"] = _sha_bytes(target.read_bytes())
+    result = gate(data, verify_base=base if args.verify_evidence else None)
+    if args.require_pass and result["verdict"] != "PASS":
+        print(f"refusing to freeze: verdict {result['verdict']} (use without --require-pass "
+              "to freeze a withheld/failed record)", file=sys.stderr)
+        return 1
+    data["freeze"] = freeze_manifest(data)
+    atomic_write(path, json.dumps(data, indent=2) + "\n")
+    print(f"frozen: manifest_sha256 {data['freeze']['manifest_sha256']}")
+    print(f"checklist_sha256 {data['freeze']['checklist_sha256']}")
+    print(f"verdict at freeze: {result['verdict']}")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="canongate",
+        description="Verification gate for AI video production. Refuses PASS while any "
+                    "settled element is failed, unverified, or lacking sufficient evidence.")
+    parser.add_argument("--version", action="version", version=f"canongate {VERSION}")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("init", help="create a blank checklist JSON")
+    p.add_argument("path"); p.add_argument("--scene", default="scene-001")
+    p.add_argument("--title", default=""); p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_init)
+    p = sub.add_parser("check", help="validate and print the verdict")
+    p.add_argument("path"); p.add_argument("--json", action="store_true")
+    p.add_argument("--verify-evidence", action="store_true",
+                   help="hash-lock: sufficient evidence and frozen artifacts must match disk")
+    p.set_defaults(func=cmd_check)
+    p = sub.add_parser("report", help="write a Markdown gate report")
+    p.add_argument("path"); p.add_argument("-o", "--output", default="")
+    p.add_argument("--verify-evidence", action="store_true")
+    p.set_defaults(func=cmd_report)
+    p = sub.add_parser("mark", help="record a verdict for one element")
+    p.add_argument("path"); p.add_argument("--element", required=True)
+    p.add_argument("--status", required=True, choices=STATUSES)
+    p.add_argument("--evidence", default=None)
+    p.add_argument("--evidence-id", default=None)
+    p.add_argument("--evidence-type", default="frame", choices=EVIDENCE_TYPES)
+    p.add_argument("--claim", default=None, help="exact claim this evidence supports")
+    p.add_argument("--location", default=None, help="timestamp/frame/location in evidence")
+    p.add_argument("--sufficiency", default="unjudged", choices=SUFFICIENCY)
+    p.add_argument("--note", default=None)
+    p.add_argument("--seal", action="store_true", help="record SHA-256 of evidence file")
+    p.set_defaults(func=cmd_mark)
+    p = sub.add_parser("freeze", help="bind approval to checklist/evidence/artifact hashes")
+    p.add_argument("path")
+    p.add_argument("--verify-evidence", action="store_true")
+    p.add_argument("--require-pass", action="store_true",
+                   help="only freeze if gate verdict is PASS")
+    p.set_defaults(func=cmd_freeze)
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

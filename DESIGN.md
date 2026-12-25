@@ -1,0 +1,266 @@
+# CanonGate design
+
+## Problem
+
+AI video generation fails in repeatable ways, and the checking around it
+fails in repeatable ways too. The model trades settled elements, the
+reference smuggles in the fault, the reviewer checks frame one instead of
+frame zero, and the presenter lists the faults instead of rejecting the
+take. CanonGate turns the corrective habits into a checklist with a gate
+that cannot be talked round: a small JSON file, written before generation,
+filled in from inspection afterwards, and a verdict computed from it.
+
+CanonGate is deliberately not a generator, an editor, or an agent. It is
+the record and the refusal.
+
+## The workflow
+
+1. **Restate the instruction.** Base or source, element to change,
+   direction, and what must remain unchanged. Honour the verb exactly:
+   *regenerate* is not *edit*, and a correction is not a go-ahead.
+2. **Build the settled-element checklist before generating.** Every
+   element that must hold — staging, identity, costume, geography,
+   lighting, camera, dialogue beats — becomes a line item with an id.
+3. **Check references for carried faults** before they reach the model.
+   If the reference supplies the wrong element, no prompt will save the
+   take.
+4. **Three-way consistency.** Block model, storyboard and prompt must
+   agree on beats, timings and scope. An incorrect block model must not
+   be rendered; verify block stills for positions, occlusion and
+   sightlines first.
+5. **Generate one take.** State the cost first. Shortest test that can
+   fail.
+6. **Inspect the actual result.** Full view first, then detail. Frame
+   zero itself. Half-second frames around every critical beat — halt,
+   exit, leap, door, knocking, embrace, transitions. State plainly what
+   cannot be checked (for example dialogue that cannot be heard).
+7. **Mark every settled element** pass / fail / unverified, each pass
+   carrying an evidence path.
+8. **Gate.** PASS only if everything passed with evidence. FAIL or
+   WITHHOLD means regenerate, repair, or say plainly it cannot be landed
+   yet. Naming a fault is not fixing it.
+
+## Checklist schema (version 0.2)
+
+```json
+{
+  "canongate": "0.2",
+  "scene": {
+    "id": "clip-01",
+    "title": "Harbour at dawn",
+    "instruction": {
+      "base": "storyboard panel 4 + character sheet v2",
+      "change": "generate a 10s clip: ...",
+      "unchanged": ["coat colour", "camera inside the tower"]
+    }
+  },
+  "requirements": [
+    {"id": "req-staging", "description": "Door entry as storyboarded",
+     "mandatory": true, "source": "brief"}
+  ],
+  "settled_elements": [
+    {
+      "id": "door-entry",
+      "description": "Keeper enters at frame left, door closes behind him",
+      "category": "staging",
+      "status": "pass | fail | unverified",
+      "requirement_ids": ["req-staging"],
+      "storyboard_ref": "panel 4",
+      "prompt_ref": "prompt v1 line 2",
+      "evidence": "frames/frame-0000.png",
+      "evidence_items": [
+        {"id": "ev-1", "reference": "frames/frame-0000.png",
+         "type": "frame", "claim": "Door at frame left, keeper entering",
+         "location": "t=0.0s frame 0", "sufficiency": "sufficient",
+         "sha256": "<optional hash-lock>"}
+      ],
+      "note": "free text"
+    }
+  ],
+  "inspection": {
+    "full_view":  {"status": "...", "evidence": "...", "note": "..."},
+    "frame_zero": {"status": "...", "evidence": "...", "note": "..."},
+    "beats": [
+      {"time_s": 1.5, "label": "door closes",
+       "status": "...", "evidence": "...", "evidence_items": ["..."],
+       "note": "..."}
+    ],
+    "sampling": {
+      "strategy": "frame zero + half-second beat frames + boundaries",
+      "frames_checked": [{"time_s": 0.0, "label": "frame zero"}],
+      "scene_boundaries_checked": true,
+      "transitions_checked": true
+    }
+  },
+  "references": [
+    {"id": "character-sheet-v2", "status": "...",
+     "evidence": "...", "note": "inspected for carried faults"}
+  ],
+  "consistency": {
+    "model_storyboard_prompt": {"status": "...", "evidence": "...",
+                                "evidence_items": ["..."], "note": "..."},
+    "contradictions": [
+      {"id": "c1", "status": "unresolved | resolved",
+       "description": "storyboard door left vs prompt door right"}
+    ]
+  },
+  "artifacts": {
+    "prompt": {"reference": "notes/prompt-v1.md", "sha256": "..."},
+    "storyboard": {"reference": "refs/panel-4.png"},
+    "clip": {"reference": "clips/take1.mp4"}
+  },
+  "failure_patterns_checked": ["trading-settled-elements", "..."]
+}
+```
+
+Rules enforced by `canongate.py validate`:
+
+- `canongate` must equal the supported schema version.
+- `scene.id` required; instruction fields typed; `unchanged` is a list of
+  strings.
+- Settled element, requirement and reference ids are unique and
+  non-empty; duplicate/conflicting ids are invalid. Descriptions
+  required — an element nobody can state cannot be checked.
+- Settled elements map to requirements (`requirement_ids`, optional
+  `storyboard_ref`/`prompt_ref`); mapping to an unknown requirement is
+  invalid, and a mandatory requirement mapped to nothing withholds.
+- Evidence/artifact references must stay inside the project: absolute
+  paths and `..` traversal are invalid, and symlink escapes fail in
+  verify mode.
+- Every status is one of `pass`, `fail`, `unverified`.
+- Beat times are non-negative numbers with labels.
+- Failure-pattern names come from the catalog below; unknown names are
+  invalid, so the catalog stays a shared vocabulary rather than free text.
+
+## Gate verdicts
+
+| Verdict | Meaning |
+|---|---|
+| `PASS` | Strictly: every settled element, full view, frame zero, every critical beat, every reference fault-check and the three-way consistency check passed with evidence **judged sufficient for its exact claim**; every mandatory requirement is mapped; the sampling record lists actual frames/timestamps, strategy, scene boundaries and transitions; no unresolved contradiction; at least one failure pattern checked; and, if frozen, checklist/evidence/artifact hashes still match the manifest. PASS covers the sampled frames — it is not a whole-clip guarantee. |
+| `FAIL` | Something settled is broken or approval is invalid: a failed element, beat, reference or consistency check; an unresolved contradiction; evidence/artifact/checklist changed after freeze; a tampered manifest; evidence escaping the project. Regenerate, repair, or re-freeze; do not present with faults listed. |
+| `WITHHOLD` | Not proven: something is unverified, evidence-free, evidence-insufficient, unmapped, unsampled, or missing (including frame zero itself, the beat list, the sampling record, or the pattern check). Withholding is honest; passing on hope is not. WITHHOLD cannot be manually overridden to PASS: `mark --status pass` without sufficient evidence is a rejected transition and writes nothing. |
+
+An empty settled-element list withholds: nothing was settled, so nothing
+can pass.
+
+### Evidence-or-unverified, and evidence scope
+
+Evidence exists != evidence supports the claim != claim verified.
+
+A `pass` with no evidence, or with evidence none of which is judged
+`sufficient` for an exact recorded claim, is downgraded to `unverified`
+by the gate, with the reason recorded in the report. Each
+`evidence_items[]` entry records reference, type, the exact claim it
+supports, timestamp/frame/location, and the sufficiency judgement.
+Evidence is something a second checker can open — a frame, a contact
+sheet, a clip, a log — not a sentence saying it looked fine.
+Completion claims need a quote, a path, or a tool result, or they are
+labelled unverified.
+
+### Hash-locked evidence
+
+Evidence paths alone can be swapped after the fact — a frame from a
+better take pointed at a worse one. Any status block may carry
+`evidence_sha256`; `mark --seal` records the SHA-256 of the evidence
+file, and `check --verify-evidence` (likewise `report`) enforces it:
+a pass without a hash withholds, a missing evidence file fails, and a
+hash mismatch fails with the reason named. Verify mode is opt-in so
+checklists stay portable; a gate report that will be relied on by
+someone else should be produced in verify mode. (Added after independent
+review, 2026-12-25 — see `docs/reviews/`.)
+
+### Freeze / manifest integrity
+
+`freeze` binds approval to exact versions. The manifest records
+CanonGate version, schema, scene id, the checklist SHA-256 (canonical
+JSON excluding the freeze block), evidence hashes, artifact
+references+hashes (prompt, storyboard, clip, …), and its own
+`manifest_sha256` digest, which the report names. After freezing:
+a changed checklist fails (approval does not transfer to a changed
+prompt or record), changed evidence/artifact files fail in verify
+mode, and a tampered manifest digest fails. `mark` after freeze
+removes the freeze explicitly. `--require-pass` refuses to freeze a
+non-PASS. Limit, stated plainly: the digest detects tampering when
+compared with a copy held elsewhere (the report that travelled with
+the clip); CanonGate has no keys and does no signing. Writes are
+atomic (temp file + rename), so interrupted/partial state is invalid
+JSON and never passes.
+
+## Inspection protocol
+
+- **Full view first, then detail.** Proportion faults hide in detail
+  crops. Measure the finished result against the governing reference:
+  compare the elements that matter against each other, and widen the
+  canvas or move the camera rather than shrinking an element to fit.
+- **Frame zero itself.** Openings carry settled staging; frame one is a
+  different sample and has hidden faults before.
+- **Half-second frames around critical beats.** Beats are where models
+  cheat: halts, exits, leaps, doors, knocking, embraces, transitions.
+  List them in the checklist with times; inspect ±0.5s.
+- **Say what cannot be checked.** Dialogue and music verdicts belong to
+  ears that heard them. An unheard soundtrack is `unverified`, not pass.
+- **Sampling honesty.** Record the actual frames/timestamps checked,
+  the sampling strategy, and whether scene boundaries and transitions
+  were checked. The report states sampled frames passed; it never
+  claims the whole clip is guaranteed.
+
+## Reference-fault check
+
+Before generation, inspect every reference for the fault it might carry:
+wrong costume detail, wrong geography, an expression the scene forbids, a
+combined sheet where separate photographs are correct. Record the check
+per reference. A reference marked `fail` fails the gate even if the clip
+looks good, because the next take will inherit it again.
+
+## Three-way consistency
+
+Block model, storyboard and prompt are three statements of the same
+scene. Before generating, diff them: same beats, same timings, same
+scope, same settled elements. A 20-second model with a 30-second prompt
+is a fault before it is a take. Record the check and its evidence (the
+diff note, the block stills).
+
+## Failure-pattern catalog
+
+Check the result against these before presenting. The checklist records
+which patterns were checked; add a pattern only when it is a reusable
+type, not a one-off example.
+
+- **generate-first-check-after** — faults named to the reviewer instead of
+  rejected or repaired.
+- **trading-settled-elements** — one fault fixed, another settled element
+  breaks.
+- **checking-the-wrong-sample** — frame one not zero; contact sheet not
+  exit; summary not source.
+- **reference-carries-the-fault** — the reference supplies the wrong
+  element; inspect it before blaming the model.
+- **words-doing-an-images-job** — spatial relations described in prose
+  when a reference or binding should pin them.
+- **compression-by-deletion** — material shortened to fit instead of
+  changing clip count or asking.
+- **changing-more-than-was-named** — unnamed surrounding material altered.
+- **invented-identity-or-expression** — costume right, people or emotion
+  wrong.
+- **self-report-as-verification** — claimed done without reopening or
+  reading back.
+- **mechanism-accumulation** — a new mechanism without trial, cost, or
+  exit. (This gate included: it must earn its keep or be retired.)
+
+## Non-goals
+
+- No generation, editing, or model calls. CanonGate never spends money.
+- No automatic visual judgement in v0.2. A human or agent inspects and
+  marks; the gate enforces completeness and honesty of the record.
+  Automated frame extraction and identity scoring may come later, behind
+  the same verdict rules.
+- No telemetry, no network, no accounts, no signing keys. Checklists
+  are local JSON that travel with the project.
+
+## Roadmap candidates (undecided)
+
+- `frames` command: given duration and beat times, print the exact
+  timestamps to extract (frame zero, ±0.5s around beats).
+- Checklist diffing between takes, so traded settled elements show up as
+  a diff, not a memory.
+- A who-caught-it-first log: gate, maker, or reviewer — the measure of
+  whether the gate is working.

@@ -1,0 +1,368 @@
+{
+  "canongate": "0.2",
+  "consistency": {
+    "model_storyboard_prompt": {
+      "evidence": "notes/consistency-check.md",
+      "note": "Block model, storyboard and prompt all: enter 0-1.5s, climb 1.5-7s, light lamp 8-10s",
+      "status": "pass",
+      "evidence_items": [
+        {
+          "id": "ev-1",
+          "reference": "notes/consistency-check.md",
+          "type": "note",
+          "claim": "Model, storyboard and prompt agree on beats, timings and scope",
+          "location": "consistency note",
+          "sufficiency": "sufficient"
+        }
+      ]
+    },
+    "contradictions": []
+  },
+  "failure_patterns_checked": [
+    "generate-first-check-after",
+    "trading-settled-elements",
+    "checking-the-wrong-sample",
+    "reference-carries-the-fault",
+    "changing-more-than-was-named",
+    "invented-identity-or-expression",
+    "self-report-as-verification"
+  ],
+  "inspection": {
+    "beats": [
+      {
+        "evidence": "frames/frame-0100.png, frames/frame-0150.png, frames/frame-0200.png",
+        "label": "door closes",
+        "note": "Half-second frames either side of the close",
+        "status": "pass",
+        "time_s": 1.5,
+        "evidence_items": [
+          {
+            "id": "ev-1",
+            "reference": "frames/frame-0100.png",
+            "type": "frame",
+            "claim": "Beat 'door closes' occurs as settled",
+            "location": "t=1.5s \u00b10.5s",
+            "sufficiency": "sufficient"
+          }
+        ]
+      },
+      {
+        "evidence": "frames/frame-0400.png, frames/frame-0450.png, frames/frame-0500.png",
+        "label": "stair turn",
+        "note": "No direction reversal, coat unchanged",
+        "status": "pass",
+        "time_s": 4.5,
+        "evidence_items": [
+          {
+            "id": "ev-1",
+            "reference": "frames/frame-0400.png",
+            "type": "frame",
+            "claim": "Beat 'stair turn' occurs as settled",
+            "location": "t=4.5s \u00b10.5s",
+            "sufficiency": "sufficient"
+          }
+        ]
+      },
+      {
+        "evidence": "frames/frame-0750.png, frames/frame-0800.png, frames/frame-0850.png",
+        "label": "match strike",
+        "note": "Light appears only after the strike",
+        "status": "pass",
+        "time_s": 8.0,
+        "evidence_items": [
+          {
+            "id": "ev-1",
+            "reference": "frames/frame-0750.png",
+            "type": "frame",
+            "claim": "Beat 'match strike' occurs as settled",
+            "location": "t=8.0s \u00b10.5s",
+            "sufficiency": "sufficient"
+          }
+        ]
+      }
+    ],
+    "frame_zero": {
+      "evidence": "frames/frame-0000.png",
+      "note": "Frame zero itself: door left, keeper entering, lamp dark",
+      "status": "pass",
+      "evidence_items": [
+        {
+          "id": "ev-1",
+          "reference": "frames/frame-0000.png",
+          "type": "frame",
+          "claim": "Frame zero staging correct",
+          "location": "t=0.0s frame 0",
+          "sufficiency": "sufficient"
+        }
+      ]
+    },
+    "full_view": {
+      "evidence": "contact-sheet.png",
+      "note": "Whole clip first, detail second",
+      "status": "pass",
+      "evidence_items": [
+        {
+          "id": "ev-1",
+          "reference": "contact-sheet.png",
+          "type": "frame",
+          "claim": "Whole clip inspected before detail",
+          "location": "full 10s clip",
+          "sufficiency": "sufficient"
+        }
+      ]
+    },
+    "sampling": {
+      "strategy": "frame zero, full view, half-second frames around each critical beat, scene boundaries and transitions",
+      "frames_checked": [
+        {
+          "time_s": 0.0,
+          "label": "frame zero"
+        },
+        {
+          "time_s": 1.0,
+          "label": "pre-door"
+        },
+        {
+          "time_s": 1.5,
+          "label": "door closes"
+        },
+        {
+          "time_s": 2.0,
+          "label": "post-door"
+        },
+        {
+          "time_s": 4.0,
+          "label": "pre-turn"
+        },
+        {
+          "time_s": 4.5,
+          "label": "stair turn"
+        },
+        {
+          "time_s": 5.0,
+          "label": "post-turn"
+        },
+        {
+          "time_s": 7.5,
+          "label": "pre-match"
+        },
+        {
+          "time_s": 8.0,
+          "label": "match strike"
+        },
+        {
+          "time_s": 8.5,
+          "label": "lamp lit"
+        },
+        {
+          "time_s": 10.0,
+          "label": "final frame"
+        }
+      ],
+      "scene_boundaries_checked": true,
+      "transitions_checked": true,
+      "note": "Single scene; start/end boundaries checked"
+    }
+  },
+  "references": [
+    {
+      "evidence": "refs/character-sheet-v2.png",
+      "id": "character-sheet-v2",
+      "note": "Inspected before generation: coat, beard, no hat \u2014 no carried fault",
+      "status": "pass",
+      "evidence_items": [
+        {
+          "id": "ev-1",
+          "reference": "refs/character-sheet-v2.png",
+          "type": "frame",
+          "claim": "Reference character-sheet-v2 carries no fault",
+          "location": "Inspected before generation: coat, beard, no hat \u2014 no carried fault",
+          "sufficiency": "sufficient"
+        }
+      ]
+    },
+    {
+      "evidence": "refs/storyboard-panel-4.png",
+      "id": "storyboard-panel-4",
+      "note": "Door left, stair clockwise \u2014 matches settled staging",
+      "status": "pass",
+      "evidence_items": [
+        {
+          "id": "ev-1",
+          "reference": "refs/storyboard-panel-4.png",
+          "type": "frame",
+          "claim": "Reference storyboard-panel-4 carries no fault",
+          "location": "Door left, stair clockwise \u2014 matches settled staging",
+          "sufficiency": "sufficient"
+        }
+      ]
+    }
+  ],
+  "scene": {
+    "id": "lighthouse-keeper-clip-01",
+    "instruction": {
+      "base": "Storyboard panel 4 and character reference sheet v2",
+      "change": "Generate a 10s clip: keeper enters at the tower door, climbs the spiral stair, lights the lamp",
+      "unchanged": [
+        "keeper's yellow oilskin coat and grey beard",
+        "lamp room stays dark until the match is struck",
+        "camera stays inside the tower, no exterior cutaway"
+      ]
+    },
+    "title": "The lighthouse keeper climbs to light the lamp (fictional example)"
+  },
+  "settled_elements": [
+    {
+      "category": "identity",
+      "description": "Keeper wears the yellow oilskin coat, grey beard, no hat",
+      "evidence": "frames/frame-0000.png, frames/frame-0500.png",
+      "id": "coat-and-beard",
+      "note": "Checked full view, then face detail at 5.0s",
+      "status": "pass",
+      "requirement_ids": [
+        "req-identity"
+      ],
+      "storyboard_ref": "storyboard panel 4",
+      "prompt_ref": "prompt v1: enter, climb, light lamp",
+      "evidence_items": [
+        {
+          "id": "ev-1",
+          "reference": "frames/frame-0000.png",
+          "type": "frame",
+          "claim": "Keeper wears the yellow oilskin coat, grey beard, no hat",
+          "location": "Checked full view, then face detail at 5.0s",
+          "sufficiency": "sufficient"
+        }
+      ]
+    },
+    {
+      "category": "staging",
+      "description": "Keeper enters through the tower door at frame left, door closes behind him",
+      "evidence": "frames/frame-0000.png, frames/frame-0150.png",
+      "id": "door-entry",
+      "note": "Door visible and shut by 1.5s",
+      "status": "pass",
+      "requirement_ids": [
+        "req-staging"
+      ],
+      "storyboard_ref": "storyboard panel 4",
+      "prompt_ref": "prompt v1: enter, climb, light lamp",
+      "evidence_items": [
+        {
+          "id": "ev-1",
+          "reference": "frames/frame-0000.png",
+          "type": "frame",
+          "claim": "Keeper enters through the tower door at frame left, door closes behind him",
+          "location": "Door visible and shut by 1.5s",
+          "sufficiency": "sufficient"
+        }
+      ]
+    },
+    {
+      "category": "staging",
+      "description": "Spiral stair ascends clockwise, keeper climbs without reversing",
+      "evidence": "frames/frame-0300.png, frames/frame-0600.png",
+      "id": "stair-direction",
+      "note": "Half-second frames around the turn at 4.5s checked",
+      "status": "pass",
+      "requirement_ids": [
+        "req-staging"
+      ],
+      "storyboard_ref": "storyboard panel 4",
+      "prompt_ref": "prompt v1: enter, climb, light lamp",
+      "evidence_items": [
+        {
+          "id": "ev-1",
+          "reference": "frames/frame-0300.png",
+          "type": "frame",
+          "claim": "Spiral stair ascends clockwise, keeper climbs without reversing",
+          "location": "Half-second frames around the turn at 4.5s checked",
+          "sufficiency": "sufficient"
+        }
+      ]
+    },
+    {
+      "category": "lighting",
+      "description": "Lamp room dark until the match strike at ~8s, then warm light only from the lamp",
+      "evidence": "frames/frame-0750.png, frames/frame-0850.png",
+      "id": "lamp-dark-until-match",
+      "note": "No glow before 8.0s; no second light source after",
+      "status": "pass",
+      "requirement_ids": [
+        "req-lighting"
+      ],
+      "storyboard_ref": "storyboard panel 4",
+      "prompt_ref": "prompt v1: enter, climb, light lamp",
+      "evidence_items": [
+        {
+          "id": "ev-1",
+          "reference": "frames/frame-0750.png",
+          "type": "frame",
+          "claim": "Lamp room dark until the match strike at ~8s, then warm light only from the lamp",
+          "location": "No glow before 8.0s; no second light source after",
+          "sufficiency": "sufficient"
+        }
+      ]
+    },
+    {
+      "category": "camera",
+      "description": "Single interior shot for the whole clip, no cut to the sea or tower exterior",
+      "evidence": "contact-sheet.png",
+      "id": "no-exterior-cutaway",
+      "note": "Full clip watched end to end",
+      "status": "pass",
+      "requirement_ids": [
+        "req-camera"
+      ],
+      "storyboard_ref": "storyboard panel 4",
+      "prompt_ref": "prompt v1: enter, climb, light lamp",
+      "evidence_items": [
+        {
+          "id": "ev-1",
+          "reference": "contact-sheet.png",
+          "type": "frame",
+          "claim": "Single interior shot for the whole clip, no cut to the sea or tower exterior",
+          "location": "Full clip watched end to end",
+          "sufficiency": "sufficient"
+        }
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "req-identity",
+      "description": "Keeper identity/costume unchanged",
+      "mandatory": true,
+      "source": "fictional brief"
+    },
+    {
+      "id": "req-staging",
+      "description": "Door entry and stair direction as storyboarded",
+      "mandatory": true,
+      "source": "fictional brief"
+    },
+    {
+      "id": "req-lighting",
+      "description": "Lamp dark until match",
+      "mandatory": true,
+      "source": "fictional brief"
+    },
+    {
+      "id": "req-camera",
+      "description": "Single interior shot, no cutaway",
+      "mandatory": true,
+      "source": "fictional brief"
+    }
+  ],
+  "artifacts": {
+    "prompt": {
+      "reference": "notes/prompt-v1.md"
+    },
+    "storyboard": {
+      "reference": "refs/storyboard-panel-4.png"
+    },
+    "clip": {
+      "reference": "clips/lighthouse-keeper-take1.mp4"
+    }
+  }
+}
