@@ -12,7 +12,8 @@
           "type": "note",
           "claim": "Model, storyboard and prompt agree on beats, timings and scope",
           "location": "consistency note",
-          "sufficiency": "sufficient"
+          "sufficiency": "sufficient",
+          "sha256": "cb3781fa79ca9caec8f27ae263f67e69174e56b90adc95ba204c5eda79c96610"
         }
       ]
     },
@@ -42,7 +43,8 @@
             "type": "frame",
             "claim": "Beat 'door closes' occurs as settled",
             "location": "t=1.5s \u00b10.5s",
-            "sufficiency": "sufficient"
+            "sufficiency": "sufficient",
+            "sha256": "4fa68269fc442896d6624289b50eb46deec9928e067a03832ed4afee8c8ce01b"
           }
         ]
       },
@@ -59,7 +61,8 @@
             "type": "frame",
             "claim": "Beat 'stair turn' occurs as settled",
             "location": "t=4.5s \u00b10.5s",
-            "sufficiency": "sufficient"
+            "sufficiency": "sufficient",
+            "sha256": "acbb5078c5633816728cc4960f73e4dcaca5780c1a97a9bb047e650a42537efc"
           }
         ]
       },
@@ -76,7 +79,8 @@
             "type": "frame",
             "claim": "Beat 'match strike' occurs as settled",
             "location": "t=8.0s \u00b10.5s",
-            "sufficiency": "sufficient"
+            "sufficiency": "sufficient",
+            "sha256": "c9e958f7447847297c4ee001fd4a5602976693fca3fe342933141c080c11e0cc"
           }
         ]
       }
@@ -92,7 +96,8 @@
           "type": "frame",
           "claim": "Frame zero staging correct",
           "location": "t=0.0s frame 0",
-          "sufficiency": "sufficient"
+          "sufficiency": "sufficient",
+          "sha256": "360362fb993d140429104e8b2cc3caa956140384e46a571b4c256d83c7a31e24"
         }
       ]
     },
@@ -107,7 +112,8 @@
           "type": "frame",
           "claim": "Whole clip inspected before detail",
           "location": "full 10s clip",
-          "sufficiency": "sufficient"
+          "sufficiency": "sufficient",
+          "sha256": "ec4b8df8d9e4cd73336d4d294a30784e29ef9af8441b57b3c37d85b8acecb75c"
         }
       ]
     },
@@ -177,7 +183,8 @@
           "type": "frame",
           "claim": "Reference character-sheet-v2 carries no fault",
           "location": "Inspected before generation: coat, beard, no hat \u2014 no carried fault",
-          "sufficiency": "sufficient"
+          "sufficiency": "sufficient",
+          "sha256": "5266ede7a24ec09b441c1d924678ab8ee416f7d866e048c38be7e7b8ea463b20"
         }
       ]
     },
@@ -193,7 +200,8 @@
           "type": "frame",
           "claim": "Reference storyboard-panel-4 carries no fault",
           "location": "Door left, stair clockwise \u2014 matches settled staging",
-          "sufficiency": "sufficient"
+          "sufficiency": "sufficient",
+          "sha256": "c62e534fddbcdd354cdb1aeeb3eb27a1baa8f4714d3ea8d7ddbadb55c9a0258f"
         }
       ]
     }
@@ -231,7 +239,8 @@
           "type": "frame",
           "claim": "Keeper wears the yellow oilskin coat, grey beard, no hat",
           "location": "Checked full view, then face detail at 5.0s",
-          "sufficiency": "sufficient"
+          "sufficiency": "sufficient",
+          "sha256": "360362fb993d140429104e8b2cc3caa956140384e46a571b4c256d83c7a31e24"
         }
       ]
     },
@@ -254,7 +263,8 @@
           "type": "frame",
           "claim": "Keeper enters through the tower door at frame left, door closes behind him",
           "location": "Door visible and shut by 1.5s",
-          "sufficiency": "sufficient"
+          "sufficiency": "sufficient",
+          "sha256": "360362fb993d140429104e8b2cc3caa956140384e46a571b4c256d83c7a31e24"
         }
       ]
     },
@@ -277,7 +287,8 @@
           "type": "frame",
           "claim": "Spiral stair ascends clockwise, keeper climbs without reversing",
           "location": "Half-second frames around the turn at 4.5s checked",
-          "sufficiency": "sufficient"
+          "sufficiency": "sufficient",
+          "sha256": "115b269ef700449a980f1b8aef965b645f15dd9744c6a45552bbfebadae2022d"
         }
       ]
     },
@@ -300,7 +311,8 @@
           "type": "frame",
           "claim": "Lamp room dark until the match strike at ~8s, then warm light only from the lamp",
           "location": "No glow before 8.0s; no second light source after",
-          "sufficiency": "sufficient"
+          "sufficiency": "sufficient",
+          "sha256": "c9e958f7447847297c4ee001fd4a5602976693fca3fe342933141c080c11e0cc"
         }
       ]
     },
@@ -323,7 +335,8 @@
           "type": "frame",
           "claim": "Single interior shot for the whole clip, no cut to the sea or tower exterior",
           "location": "Full clip watched end to end",
-          "sufficiency": "sufficient"
+          "sufficiency": "sufficient",
+          "sha256": "ec4b8df8d9e4cd73336d4d294a30784e29ef9af8441b57b3c37d85b8acecb75c"
         }
       ]
     }
@@ -356,13 +369,16 @@
   ],
   "artifacts": {
     "prompt": {
-      "reference": "notes/prompt-v1.md"
+      "reference": "notes/prompt-v1.md",
+      "sha256": "8993f374728675ce687eee11898e16a2f5349592f2b0278afcfbff307ade3c03"
     },
     "storyboard": {
-      "reference": "refs/storyboard-panel-4.png"
+      "reference": "refs/storyboard-panel-4.png",
+      "sha256": "c62e534fddbcdd354cdb1aeeb3eb27a1baa8f4714d3ea8d7ddbadb55c9a0258f"
     },
     "clip": {
-      "reference": "clips/lighthouse-keeper-take1.mp4"
+      "reference": "clips/lighthouse-keeper-take1.mp4",
+      "sha256": "4302652f9a4ac0c071332cda19762543ab20222d334674607729b91bcf5dded7"
     }
   }
 }

@@ -34,7 +34,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 SCHEMA_VERSION = "0.2"
 STATUSES = ("pass", "fail", "unverified")
 SUFFICIENCY = ("sufficient", "insufficient", "unjudged")
@@ -342,10 +342,13 @@ def validate(data):
 # ---------------------------------------------------------------- gate
 
 def _sufficient_items(block):
+    # Sufficient evidence must name where in the evidence the claim was
+    # checked. A blank location is unscoped evidence and cannot support PASS.
     return [it for it in block.get("evidence_items") or []
             if it.get("sufficiency") == "sufficient"
             and (it.get("reference") or "").strip()
-            and (it.get("claim") or "").strip()]
+            and (it.get("claim") or "").strip()
+            and (it.get("location") or "").strip()]
 
 
 def _effective_status(block):
@@ -397,24 +400,45 @@ def checklist_digest(data) -> str:
 
 def manifest_body(data, base=None):
     evidence = {}
+    missing_evidence = []
     for where, block in _all_blocks(data):
         for item in block.get("evidence_items") or []:
             ref = (item.get("reference") or "").strip()
             if ref:
+                # Never silently omit a hash: unsealed evidence is recorded
+                # explicitly as null, and missing files are named.
                 evidence[ref] = item.get("sha256")
+                if base is not None:
+                    target = _resolve_within(Path(base), ref)
+                    if target is None or not target.is_file():
+                        missing_evidence.append(ref)
         legacy = (block.get("evidence") or "").strip()
         if legacy and block.get("evidence_sha256"):
             evidence[legacy] = block["evidence_sha256"]
-    artifacts = {name: {"reference": art.get("reference", ""), "sha256": art.get("sha256")}
-                 for name, art in (data.get("artifacts") or {}).items()}
+            if base is not None:
+                target = _resolve_within(Path(base), legacy)
+                if target is None or not target.is_file():
+                    missing_evidence.append(legacy)
+    artifacts = {}
+    missing_artifacts = []
+    for name, art in (data.get("artifacts") or {}).items():
+        ref = (art.get("reference") or "").strip()
+        artifacts[name] = {"reference": art.get("reference", ""),
+                           "sha256": art.get("sha256")}
+        if ref and base is not None:
+            target = _resolve_within(Path(base), ref)
+            if target is None or not target.is_file():
+                missing_artifacts.append(name)
     return {"canongate_version": VERSION, "schema": SCHEMA_VERSION,
             "scene_id": (data.get("scene") or {}).get("id", ""),
             "checklist_sha256": checklist_digest(data),
-            "evidence_sha256": evidence, "artifacts": artifacts}
+            "evidence_sha256": evidence, "artifacts": artifacts,
+            "missing_evidence": sorted(set(missing_evidence)),
+            "missing_artifacts": sorted(set(missing_artifacts))}
 
 
-def freeze_manifest(data):
-    body = manifest_body(data)
+def freeze_manifest(data, base=None):
+    body = manifest_body(data, base=base)
     manifest = dict(body)
     manifest["manifest_sha256"] = _sha_bytes(_canonical(body))
     return manifest
@@ -439,22 +463,23 @@ def gate(data, verify_base=None):
             failures.append(f"{where}: FAIL" + (f" — {reason}" if reason else ""))
         elif status == "unverified":
             withholds.append(f"{where}: unverified" + (f" — {reason}" if reason else ""))
-        elif verify_base is not None:
-            sealed = False
+        elif verify_base is None:
+            # PASS is a release verdict: it is never issued from the record
+            # alone. Without a base directory the evidence files cannot be
+            # shown to exist or to match their seals.
+            withholds.append(f"{where}: evidence not verified against disk — "
+                             "PASS requires existing, hash-sealed evidence files")
+        else:
             for item in _sufficient_items(block):
                 ref = item["reference"].strip()
                 if not item.get("sha256"):
                     withholds.append(f"{where}: sufficient evidence {ref!r} without sha256 "
-                                     "(hash-lock required in verify mode)")
+                                     "(unsealed evidence cannot PASS; seal it)")
                 else:
-                    sealed = True
                     verify_file(where, ref, item["sha256"])
             legacy = (block.get("evidence") or "").strip()
             if legacy and block.get("evidence_sha256"):
-                sealed = True
                 verify_file(where, legacy, block["evidence_sha256"])
-            if not sealed and not _sufficient_items(block):
-                withholds.append(f"{where}: pass without hash-locked evidence")
 
     elements = data.get("settled_elements") or []
     if not elements:
@@ -519,6 +544,21 @@ def gate(data, verify_base=None):
     if not data.get("failure_patterns_checked"):
         withholds.append("failure_patterns_checked: empty — check against failure-pattern catalog")
 
+    # Artifacts named in the checklist are part of the release record:
+    # missing or changed artifacts fail, unsealed artifacts withhold.
+    for name, art in (data.get("artifacts") or {}).items():
+        ref = (art.get("reference") or "").strip()
+        if not ref:
+            withholds.append(f"artifact {name!r}: no reference recorded")
+        elif verify_base is None:
+            withholds.append(f"artifact {name!r}: not verified against disk — "
+                             "PASS requires existing, hash-sealed artifacts")
+        elif not art.get("sha256"):
+            withholds.append(f"artifact {name!r}: reference {ref!r} without sha256 "
+                             "(unsealed artifact cannot PASS; freeze seals it)")
+        else:
+            verify_file(f"artifact {name!r}", ref, art["sha256"])
+
     # Freeze / manifest integrity
     freeze = data.get("freeze")
     if freeze:
@@ -529,16 +569,25 @@ def gate(data, verify_base=None):
             if freeze.get("checklist_sha256") != checklist_digest(data):
                 failures.append("freeze: checklist/prompt/evidence record changed after "
                                 "freeze — approval does not transfer; re-freeze required")
-            if verify_base is not None:
-                for ref, digest in (freeze.get("evidence_sha256") or {}).items():
-                    if digest:
-                        verify_file("freeze evidence", ref, digest)
-                for name, art in (freeze.get("artifacts") or {}).items():
-                    ref = (art.get("reference") or "").strip()
-                    if ref and art.get("sha256"):
-                        verify_file(f"freeze artifact {name!r}", ref, art["sha256"])
-                    elif ref and not art.get("sha256"):
-                        withholds.append(f"freeze artifact {name!r}: no sha256 recorded")
+            # An incomplete freeze is explicit in the manifest and can
+            # never PASS: missing files fail, unsealed entries withhold.
+            for ref in freeze.get("missing_evidence") or []:
+                failures.append(f"freeze: evidence file missing at freeze: {ref}")
+            for name in freeze.get("missing_artifacts") or []:
+                failures.append(f"freeze: artifact {name!r} missing at freeze")
+            for ref, digest in (freeze.get("evidence_sha256") or {}).items():
+                if not digest:
+                    withholds.append(f"freeze evidence {ref!r}: no sha256 recorded "
+                                     "(incomplete freeze cannot PASS)")
+                elif verify_base is not None:
+                    verify_file("freeze evidence", ref, digest)
+            for name, art in (freeze.get("artifacts") or {}).items():
+                ref = (art.get("reference") or "").strip()
+                if ref and art.get("sha256") and verify_base is not None:
+                    verify_file(f"freeze artifact {name!r}", ref, art["sha256"])
+                elif ref and not art.get("sha256"):
+                    withholds.append(f"freeze artifact {name!r}: no sha256 recorded "
+                                     "(incomplete freeze cannot PASS)")
 
     verdict = "FAIL" if failures else ("WITHHOLD" if withholds else "PASS")
     # Dedupe preserve order
@@ -720,7 +769,10 @@ def cmd_check(args):
     data, errors = load_checklist(Path(args.path))
     if errors:
         _print_errors(errors); return 2
-    result = gate(data, verify_base=Path(args.path).parent if args.verify_evidence else None)
+    # Default check/report always verify evidence against disk:
+    # PASS is never issued from the record alone (--verify-evidence
+    # is retained for compatibility and is now the default).
+    result = gate(data, verify_base=Path(args.path).parent)
     if args.json:
         print(json.dumps(result, indent=2))
     else:
@@ -738,7 +790,10 @@ def cmd_report(args):
     data, errors = load_checklist(Path(args.path))
     if errors:
         _print_errors(errors); return 2
-    result = gate(data, verify_base=Path(args.path).parent if args.verify_evidence else None)
+    # Default check/report always verify evidence against disk:
+    # PASS is never issued from the record alone (--verify-evidence
+    # is retained for compatibility and is now the default).
+    result = gate(data, verify_base=Path(args.path).parent)
     report = render_report(data, result)
     if args.output:
         atomic_write(Path(args.output), report)
@@ -756,6 +811,15 @@ def cmd_mark(args):
     for el in data.get("settled_elements") or []:
         if el["id"] != args.element:
             continue
+        if args.sufficiency == "sufficient" and not (args.location or "").strip():
+            print("rejected: sufficient evidence requires a non-empty --location "
+                  "(timestamp/frame/location where the claim was checked)",
+                  file=sys.stderr)
+            return 2
+        if args.sufficiency == "sufficient" and not (args.claim or "").strip():
+            print("rejected: sufficient evidence requires a non-empty --claim",
+                  file=sys.stderr)
+            return 2
         # Build prospective state; reject invalid transitions without writing.
         import copy
         new_el = copy.deepcopy(el)
@@ -808,7 +872,12 @@ def cmd_freeze(args):
     data, errors = load_checklist(path)
     if errors:
         _print_errors(errors); return 2
-    # Fill artifact/evidence hashes from disk where references exist.
+    # Seal artifact/evidence hashes from disk where files exist. Missing
+    # files are never silently omitted: without --require-pass they are
+    # recorded explicitly in the manifest (missing_evidence /
+    # missing_artifacts, hash null) and the verdict cannot PASS; with
+    # --require-pass freeze refuses unless every required evidence file
+    # and artifact exists, is hash-bound, and the gate verdict is PASS.
     base = path.parent
     for name, art in (data.get("artifacts") or {}).items():
         ref = (art.get("reference") or "").strip()
@@ -816,24 +885,39 @@ def cmd_freeze(args):
             target = _resolve_within(base, ref)
             if target is None:
                 print(f"cannot freeze: artifact {name!r} escapes project: {ref}", file=sys.stderr); return 2
-            if not target.is_file():
-                print(f"cannot freeze: artifact {name!r} missing: {ref}", file=sys.stderr); return 2
-            art["sha256"] = _sha_bytes(target.read_bytes())
+            if target.is_file():
+                # Seal unsealed artifacts; never reseal over an existing
+                # hash — a mismatch must fail, not be silently rebound.
+                if not art.get("sha256"):
+                    art["sha256"] = _sha_bytes(target.read_bytes())
+            else:
+                art["sha256"] = None
     for _where, block in _all_blocks(data):
         for item in block.get("evidence_items") or []:
             ref = (item.get("reference") or "").strip()
-            if ref and item.get("sufficiency") == "sufficient":
+            if ref:
                 target = _resolve_within(base, ref)
                 if target is None:
                     print(f"cannot freeze: evidence escapes project: {ref}", file=sys.stderr); return 2
                 if target.is_file():
-                    item["sha256"] = _sha_bytes(target.read_bytes())
-    result = gate(data, verify_base=base if args.verify_evidence else None)
+                    if not item.get("sha256"):
+                        item["sha256"] = _sha_bytes(target.read_bytes())
+                else:
+                    item["sha256"] = None
+    # Freeze always verifies against disk; --verify-evidence is retained
+    # for compatibility and is now the default.
+    result = gate(data, verify_base=base)
     if args.require_pass and result["verdict"] != "PASS":
-        print(f"refusing to freeze: verdict {result['verdict']} (use without --require-pass "
-              "to freeze a withheld/failed record)", file=sys.stderr)
+        print(f"refusing to freeze --require-pass: verdict {result['verdict']} — "
+              "all required evidence/artifacts must exist and be hash-bound "
+              "(use without --require-pass to freeze a withheld/failed record)",
+              file=sys.stderr)
+        for x in result["failures"]:
+            print(f"  FAIL     {x}", file=sys.stderr)
+        for x in result["withholds"]:
+            print(f"  WITHHOLD {x}", file=sys.stderr)
         return 1
-    data["freeze"] = freeze_manifest(data)
+    data["freeze"] = freeze_manifest(data, base=base)
     atomic_write(path, json.dumps(data, indent=2) + "\n")
     print(f"frozen: manifest_sha256 {data['freeze']['manifest_sha256']}")
     print(f"checklist_sha256 {data['freeze']['checklist_sha256']}")
@@ -854,7 +938,7 @@ def main(argv=None):
     p = sub.add_parser("check", help="validate and print the verdict")
     p.add_argument("path"); p.add_argument("--json", action="store_true")
     p.add_argument("--verify-evidence", action="store_true",
-                   help="hash-lock: sufficient evidence and frozen artifacts must match disk")
+                   help="verify evidence against disk (now the default; retained for compatibility)")
     p.set_defaults(func=cmd_check)
     p = sub.add_parser("report", help="write a Markdown gate report")
     p.add_argument("path"); p.add_argument("-o", "--output", default="")

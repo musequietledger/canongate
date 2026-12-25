@@ -28,8 +28,13 @@ claim instead of evidence.
 5. **Evidence or unverified — and evidence has scope.** Evidence exists
    != evidence supports the claim != claim verified. Every pass needs
    evidence judged *sufficient* for an exact recorded claim, at a
-   recorded timestamp/frame/location. A pass without that is a claim,
-   and counts as unverified. Self-report is not verification.
+   recorded timestamp/frame/location (blank location is unscoped and
+   cannot pass). A pass without that is a claim, and counts as
+   unverified. Self-report is not verification. PASS is a release
+   verdict and is never issued from the record alone: by default
+   `check`/`report` verify that every sufficient evidence file and
+   artifact exists on disk and matches its recorded SHA-256 seal.
+   Missing or changed files FAIL; unsealed evidence WITHHOLDs.
 6. **Three verdicts, no softening.** `PASS`, `FAIL`, `WITHHOLD`. A result
    that fails is regenerated, repaired, or plainly withheld — never
    presented as the answer with faults listed.
@@ -67,12 +72,16 @@ python3 canongate.py mark my-scene.json --element element-1 \
     --claim "Settled element holds at frame zero" \
     --location "t=0.0s frame 0" --sufficiency sufficient
 
-# 4. Ask the gate (--verify-evidence enforces the hash-locks).
+# 4. Ask the gate. Check verifies evidence against disk by default:
+#    missing/changed evidence FAILs, unsealed evidence WITHHOLDs.
 #    A fresh checklist withholds until every section is inspected.
-python3 canongate.py check my-scene.json --verify-evidence || true
+python3 canongate.py check my-scene.json || true
 
 # 5. Freeze approval to exact hashes, then produce the report
 #    that travels with the clip (it names the manifest digest).
+#    --require-pass refuses unless every required evidence file and
+#    artifact exists and is hash-bound; a plain freeze of an incomplete
+#    record names the missing files in the manifest and cannot PASS.
 python3 canongate.py freeze my-scene.json
 python3 canongate.py report examples/lighthouse-keeper.json -o my-scene-gate-report.md
 ```
@@ -98,6 +107,11 @@ python3 -m unittest discover -s tests -v
 - PASS with any settled element marked `fail` → **FAIL**
 - PASS with any settled element `unverified` → **WITHHOLD**
 - PASS claimed without evidence → counts as unverified → **WITHHOLD**
+- PASS with sufficient evidence whose file is missing or whose hash
+  does not match its seal → **FAIL** (default `check`, no flag needed)
+- PASS with unsealed sufficient evidence or artifacts → **WITHHOLD**
+- PASS with sufficient evidence but blank claim location → **WITHHOLD**;
+  `mark --sufficiency sufficient` without `--location` is rejected
 - PASS with frame zero missing or uninspected → **WITHHOLD**
 - PASS with no critical beats listed, no reference fault-check, no
   model/storyboard/prompt consistency check, or no failure patterns
@@ -110,6 +124,8 @@ python3 -m unittest discover -s tests -v
   → **FAIL**
 - Approval inherited after evidence, prompt, artifact or checklist
   changed post-freeze → **FAIL**; tampered manifest → **FAIL**
+- Incomplete freeze (missing evidence/artifacts recorded explicitly in
+  the manifest) → cannot **PASS**; `freeze --require-pass` refuses it
 - Evidence paths escaping the project (traversal/symlink) → rejected
 - Manual WITHHOLD→PASS override without sufficient evidence →
   rejected transition, file unchanged
@@ -119,7 +135,10 @@ protocol, and the failure-pattern catalog.
 
 ## Status
 
-Version 0.2.0, local-first. The checklist format and verdict rules are the
+Version 0.2.1, local-first. (0.2.1: default check verifies evidence
+files exist and match their seals; blank evidence location cannot
+pass; incomplete freezes are explicit and cannot pass — GPT code
+audit, 2026-12-25.) The checklist format and verdict rules are the
 product; the CLI is deliberately small. Independent reviews are recorded
 in `docs/reviews/`.
 

@@ -29,7 +29,7 @@ class GateVerdictTests(unittest.TestCase):
     def test_example_passes(self):
         data = load_example()
         self.assertEqual(canongate.validate(data), [])
-        result = canongate.gate(data)
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
         self.assertEqual(result["verdict"], "PASS")
         self.assertEqual(result["failures"], [])
         self.assertEqual(result["withholds"], [])
@@ -142,6 +142,9 @@ class CliTests(unittest.TestCase):
             data["settled_elements"][0]["status"] = "unverified"
             data["settled_elements"][0]["evidence"] = ""
             checklist.write_text(json.dumps(data), encoding="utf-8")
+            import shutil
+            shutil.copytree(EXAMPLE.parent, tmp, dirs_exist_ok=True)
+            checklist.write_text(json.dumps(data), encoding="utf-8")
             self.assertEqual(self.run_cli("check", str(checklist)), 1)
 
             self.assertEqual(
@@ -153,6 +156,7 @@ class CliTests(unittest.TestCase):
                     "--claim", "Keeper wears yellow oilskin coat, grey beard, no hat",
                     "--location", "t=0.0s frame 0",
                     "--sufficiency", "sufficient",
+                    "--seal",
                 ),
                 0,
             )
@@ -204,6 +208,8 @@ class HashLockTests(unittest.TestCase):
             for item in block.get("evidence_items") or []:
                 item["reference"] = "frame-0000.png"
                 item["sha256"] = digest
+        data["artifacts"] = {"clip": {"reference": "frame-0000.png",
+                                      "sha256": digest}}
         return data
 
     def test_verify_evidence_passes_when_hashes_match(self):
@@ -230,10 +236,15 @@ class HashLockTests(unittest.TestCase):
             self.assertEqual(result["verdict"], "FAIL")
 
     def test_unsealed_pass_withholds_in_verify_mode(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data = load_example()  # passes, but no hashes recorded
-            result = canongate.gate(data, verify_base=Path(tmp))
-            self.assertEqual(result["verdict"], "WITHHOLD")
+        data = load_example()
+        for _where, block in canongate._all_blocks(data):
+            block.pop("evidence_sha256", None)
+            for item in block.get("evidence_items") or []:
+                item.pop("sha256", None)
+        for art in data["artifacts"].values():
+            art.pop("sha256", None)
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
 
     def test_bad_hash_shape_invalid(self):
         data = load_example()
@@ -301,7 +312,7 @@ class AdversarialTests(unittest.TestCase):
 
     def test_report_sampling_honesty(self):
         data = load_example()
-        text = canongate.render_report(data, canongate.gate(data))
+        text = canongate.render_report(data, canongate.gate(data, verify_base=EXAMPLE.parent))
         self.assertIn("not a guarantee", text)
         self.assertIn("Frames/timestamps actually checked", text)
 
@@ -418,9 +429,90 @@ class AdversarialTests(unittest.TestCase):
 
     def test_exit_codes(self):
         with tempfile.TemporaryDirectory() as tmp:
+            import shutil
+            shutil.copytree(EXAMPLE.parent, tmp, dirs_exist_ok=True)
             ok = self._write(tmp, load_example(), "ok.json")
             self.assertEqual(self.run_cli("check", str(ok)), 0)
             bad = load_example(); bad["settled_elements"][0]["status"] = "fail"
             self.assertEqual(self.run_cli("check", str(self._write(tmp, bad, "bad.json"))), 1)
             inv = load_example(); inv["canongate"] = "9.9"
             self.assertEqual(self.run_cli("check", str(self._write(tmp, inv, "inv.json"))), 2)
+
+
+class Audit021RegressionTests(unittest.TestCase):
+    """GPT code audit 2026-12-25: default PASS must verify evidence."""
+
+    def run_cli(self, *argv):
+        return canongate.main(list(argv))
+
+    def _example_copy(self, tmp):
+        import shutil
+        shutil.copytree(EXAMPLE.parent, tmp, dirs_exist_ok=True)
+        return Path(tmp) / "lighthouse-keeper.json"
+
+    def test_missing_evidence_file_no_pass_default_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._example_copy(tmp)
+            self.assertEqual(self.run_cli("check", str(path)), 0)
+            (Path(tmp) / "frames" / "frame-0000.png").unlink()
+            # No --verify-evidence flag: default check must not PASS.
+            self.assertEqual(self.run_cli("check", str(path)), 1)
+            data = json.loads(path.read_text())
+            result = canongate.gate(data, verify_base=Path(tmp))
+            self.assertEqual(result["verdict"], "FAIL")
+            self.assertTrue(any("missing" in f for f in result["failures"]))
+
+    def test_record_alone_never_passes(self):
+        data = load_example()
+        result = canongate.gate(data)  # no disk verification possible
+        self.assertEqual(result["verdict"], "WITHHOLD")
+
+    def test_unsealed_evidence_no_pass_default_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._example_copy(tmp)
+            data = json.loads(path.read_text())
+            data["settled_elements"][0]["evidence_items"][0].pop("sha256")
+            path.write_text(json.dumps(data))
+            self.assertEqual(self.run_cli("check", str(path)), 1)
+            result = canongate.gate(data, verify_base=Path(tmp))
+            self.assertEqual(result["verdict"], "WITHHOLD")
+            self.assertTrue(any("unsealed" in w for w in result["withholds"]))
+
+    def test_blank_location_no_pass_and_mark_rejected(self):
+        data = load_example()
+        data["settled_elements"][0]["evidence_items"][0]["location"] = "  "
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._example_copy(tmp)
+            before = path.read_text()
+            self.assertEqual(
+                self.run_cli("mark", str(path), "--element", "coat-and-beard",
+                             "--status", "pass",
+                             "--evidence", "frames/frame-0000.png",
+                             "--claim", "coat holds", "--location", " ",
+                             "--sufficiency", "sufficient", "--seal"), 2)
+            self.assertEqual(path.read_text(), before)
+
+    def test_incomplete_freeze_records_missing_and_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._example_copy(tmp)
+            (Path(tmp) / "frames" / "frame-0000.png").unlink()
+            (Path(tmp) / "clips" / "lighthouse-keeper-take1.mp4").unlink()
+            self.assertEqual(self.run_cli("freeze", str(path)), 0)
+            data = json.loads(path.read_text())
+            self.assertIn("frames/frame-0000.png",
+                          data["freeze"]["missing_evidence"])
+            self.assertIn("clip", data["freeze"]["missing_artifacts"])
+            self.assertIsNone(
+                data["freeze"]["evidence_sha256"]["frames/frame-0000.png"])
+            self.assertEqual(self.run_cli("check", str(path)), 1)
+
+    def test_freeze_require_pass_refuses_incomplete_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._example_copy(tmp)
+            (Path(tmp) / "frames" / "frame-0000.png").unlink()
+            before = path.read_text()
+            self.assertEqual(
+                self.run_cli("freeze", str(path), "--require-pass"), 1)
+            self.assertEqual(path.read_text(), before)  # nothing frozen

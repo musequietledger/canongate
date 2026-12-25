@@ -72,7 +72,7 @@ the record and the refusal.
         {"id": "ev-1", "reference": "frames/frame-0000.png",
          "type": "frame", "claim": "Door at frame left, keeper entering",
          "location": "t=0.0s frame 0", "sufficiency": "sufficient",
-         "sha256": "<optional hash-lock>"}
+         "sha256": "<hash-lock; required for PASS>"}
       ],
       "note": "free text"
     }
@@ -125,8 +125,8 @@ Rules enforced by `canongate.py validate`:
   `storyboard_ref`/`prompt_ref`); mapping to an unknown requirement is
   invalid, and a mandatory requirement mapped to nothing withholds.
 - Evidence/artifact references must stay inside the project: absolute
-  paths and `..` traversal are invalid, and symlink escapes fail in
-  verify mode.
+  paths and `..` traversal are invalid, and symlink escapes fail under
+  default disk verification.
 - Every status is one of `pass`, `fail`, `unverified`.
 - Beat times are non-negative numbers with labels.
 - Failure-pattern names come from the catalog below; unknown names are
@@ -136,9 +136,9 @@ Rules enforced by `canongate.py validate`:
 
 | Verdict | Meaning |
 |---|---|
-| `PASS` | Strictly: every settled element, full view, frame zero, every critical beat, every reference fault-check and the three-way consistency check passed with evidence **judged sufficient for its exact claim**; every mandatory requirement is mapped; the sampling record lists actual frames/timestamps, strategy, scene boundaries and transitions; no unresolved contradiction; at least one failure pattern checked; and, if frozen, checklist/evidence/artifact hashes still match the manifest. PASS covers the sampled frames — it is not a whole-clip guarantee. |
-| `FAIL` | Something settled is broken or approval is invalid: a failed element, beat, reference or consistency check; an unresolved contradiction; evidence/artifact/checklist changed after freeze; a tampered manifest; evidence escaping the project. Regenerate, repair, or re-freeze; do not present with faults listed. |
-| `WITHHOLD` | Not proven: something is unverified, evidence-free, evidence-insufficient, unmapped, unsampled, or missing (including frame zero itself, the beat list, the sampling record, or the pattern check). Withholding is honest; passing on hope is not. WITHHOLD cannot be manually overridden to PASS: `mark --status pass` without sufficient evidence is a rejected transition and writes nothing. |
+| `PASS` | Strictly: every settled element, full view, frame zero, every critical beat, every reference fault-check and the three-way consistency check passed with evidence **judged sufficient for its exact claim at a recorded location**; every mandatory requirement is mapped; the sampling record lists actual frames/timestamps, strategy, scene boundaries and transitions; no unresolved contradiction; at least one failure pattern checked; **every sufficient evidence file and named artifact exists on disk and matches its recorded SHA-256 seal** (verified by default, no flag); and, if frozen, checklist/evidence/artifact hashes still match the manifest and the freeze was complete. PASS is never issued from the record alone. PASS covers the sampled frames — it is not a whole-clip guarantee. |
+| `FAIL` | Something settled is broken or approval is invalid: a failed element, beat, reference or consistency check; an unresolved contradiction; sufficient evidence or artifact file missing, or hash-mismatched against its seal; evidence/artifact/checklist changed after freeze; an incomplete freeze with missing files; a tampered manifest; evidence escaping the project. Regenerate, repair, or re-freeze; do not present with faults listed. |
+| `WITHHOLD` | Not proven: something is unverified, evidence-free, evidence-insufficient, evidence-unsealed (no SHA-256 recorded), blank-location evidence, unmapped, unsampled, or missing (including frame zero itself, the beat list, the sampling record, or the pattern check). Withholding is honest; passing on hope is not. WITHHOLD cannot be manually overridden to PASS: `mark --status pass` without sufficient, located evidence is a rejected transition and writes nothing. |
 
 An empty settled-element list withholds: nothing was settled, so nothing
 can pass.
@@ -148,10 +148,12 @@ can pass.
 Evidence exists != evidence supports the claim != claim verified.
 
 A `pass` with no evidence, or with evidence none of which is judged
-`sufficient` for an exact recorded claim, is downgraded to `unverified`
-by the gate, with the reason recorded in the report. Each
-`evidence_items[]` entry records reference, type, the exact claim it
-supports, timestamp/frame/location, and the sufficiency judgement.
+`sufficient` for an exact recorded claim **at a non-empty recorded
+location**, is downgraded to `unverified` by the gate, with the reason
+recorded in the report. Each `evidence_items[]` entry records
+reference, type, the exact claim it supports, timestamp/frame/location
+(mandatory for sufficient evidence; `mark` rejects sufficient evidence
+with a blank location or claim), and the sufficiency judgement.
 Evidence is something a second checker can open — a frame, a contact
 sheet, a clip, a log — not a sentence saying it looked fine.
 Completion claims need a quote, a path, or a tool result, or they are
@@ -160,14 +162,17 @@ labelled unverified.
 ### Hash-locked evidence
 
 Evidence paths alone can be swapped after the fact — a frame from a
-better take pointed at a worse one. Any status block may carry
-`evidence_sha256`; `mark --seal` records the SHA-256 of the evidence
-file, and `check --verify-evidence` (likewise `report`) enforces it:
-a pass without a hash withholds, a missing evidence file fails, and a
-hash mismatch fails with the reason named. Verify mode is opt-in so
-checklists stay portable; a gate report that will be relied on by
-someone else should be produced in verify mode. (Added after independent
-review, 2026-12-25 — see `docs/reviews/`.)
+better take pointed at a worse one, or a path pointing at nothing.
+`mark --seal` records the SHA-256 of the evidence file, and since
+0.2.1 `check` and `report` verify against disk **by default**
+(`--verify-evidence` is retained for compatibility): a sufficient
+evidence file that is missing fails, a hash mismatch fails with the
+reason named, and unsealed sufficient evidence or artifacts withhold.
+PASS is a release verdict, never issued from the record alone; a
+checklist moved without its evidence files cannot pass until they are
+present and sealed. (Hash-locking added after independent review,
+2026-12-25; default verification after GPT code audit the same day —
+see `docs/reviews/`.)
 
 ### Freeze / manifest integrity
 
