@@ -30,11 +30,12 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 SCHEMA_VERSION = "0.2"
 STATUSES = ("pass", "fail", "unverified")
 SUFFICIENCY = ("sufficient", "insufficient", "unjudged")
@@ -99,7 +100,16 @@ def blank_checklist(scene_id="scene-001", title=""):
                                         "evidence_items": [], "note": ""},
             "contradictions": [],
         },
-        "artifacts": {},
+        # The clip artifact is always mandatory for PASS (see gate());
+        # storyboard/prompt/reference artifacts are configurable via
+        # required_artifacts and/or per-artifact "required": true.
+        "required_artifacts": ["clip"],
+        "artifacts": {
+            "clip": {"reference": "", "required": True},
+            "storyboard": {"reference": "", "required": False},
+            "prompt": {"reference": "", "required": False},
+            "reference": {"reference": "", "required": False},
+        },
         "failure_patterns_checked": [],
     }
 
@@ -272,6 +282,9 @@ def validate(data):
                         t = fr.get("time_s")
                         if not isinstance(t, (int, float)) or isinstance(t, bool) or t < 0:
                             errors.append(f"{w}.time_s: must be a number >= 0")
+                        for f in ("label", "evidence_id", "evidence_reference"):
+                            if f in fr and not _is_str(fr[f]):
+                                errors.append(f"{w}.{f}: must be a string")
 
     refs = data.get("references", [])
     if not isinstance(refs, list):
@@ -310,6 +323,10 @@ def validate(data):
                 if not _is_str(c.get("description")) or not c["description"].strip():
                     errors.append(f"{w}.description: required non-empty string")
 
+    required_artifacts = data.get("required_artifacts", [])
+    if (not isinstance(required_artifacts, list)
+            or not all(_is_str(x) and x.strip() for x in required_artifacts)):
+        errors.append("required_artifacts: must be a list of non-empty strings")
     artifacts = data.get("artifacts", {})
     if not isinstance(artifacts, dict):
         errors.append("artifacts: must be an object")
@@ -321,6 +338,8 @@ def validate(data):
             _check_reference(art.get("reference", ""), f"{w}.reference", errors)
             if art.get("sha256") is not None and not _is_hash(art["sha256"]):
                 errors.append(f"{w}.sha256: must be 64 lowercase hex chars")
+            if "required" in art and not isinstance(art["required"], bool):
+                errors.append(f"{w}.required: must be a boolean")
 
     freeze = data.get("freeze")
     if freeze is not None:
@@ -349,6 +368,113 @@ def _sufficient_items(block):
             and (it.get("reference") or "").strip()
             and (it.get("claim") or "").strip()
             and (it.get("location") or "").strip()]
+
+
+def required_artifact_names(data):
+    """Artifacts that must be present and hash-bound for PASS.
+
+    The video clip is always mandatory: a gate PASS about a clip that is
+    not in the record is meaningless, so "clip" cannot be configured
+    away. Storyboard/prompt/reference (or any other) artifacts become
+    required when named in required_artifacts or marked
+    "required": true on the artifact entry.
+    """
+    names = {"clip"}
+    for name in data.get("required_artifacts") or []:
+        if _is_str(name) and name.strip():
+            names.add(name.strip())
+    for name, art in (data.get("artifacts") or {}).items():
+        if isinstance(art, dict) and art.get("required") is True:
+            names.add(name)
+    return names
+
+
+def _location_covers_time(location, time_s):
+    """True if an evidence location records a timestamp covering time_s.
+
+    Accepts "t=1.5s", "1.5s", "t=1.5s ±0.5s" / "+/-0.5s", ranges
+    "1.0-2.0s", and "frame 0" for t=0. A location with no parseable
+    timestamp covers nothing: sampled frames must be bound to evidence
+    at a recorded time, not to prose.
+    """
+    if not _is_str(location) or not location.strip():
+        return False
+    text = location.replace("−", "-")
+    tol = 0.051
+    m = re.search(r"(\d+(?:\.\d+)?)\s*s\s*(?:±|\+/-|\+-)\s*(\d+(?:\.\d+)?)\s*s", text)
+    if m:
+        centre, delta = float(m.group(1)), float(m.group(2))
+        return centre - delta - tol <= time_s <= centre + delta + tol
+    m = re.search(r"(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*s\b", text)
+    if m:
+        lo, hi = float(m.group(1)), float(m.group(2))
+        return lo - tol <= time_s <= hi + tol
+    times = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*s\b", text)]
+    if times:
+        return any(abs(t - time_s) <= tol for t in times)
+    if time_s == 0 and re.search(r"\bframe\s*0\b", text, re.IGNORECASE):
+        return True
+    return False
+
+
+def _sampling_evidence_problems(data):
+    """Bind every sampled frame to a sufficient evidence item.
+
+    Each frames_checked entry must reference an evidence item (by
+    evidence_id, which must resolve unambiguously, or by
+    evidence_reference path) judged sufficient, whose recorded
+    location timestamp covers the entry's time_s. Unreferenced or
+    absurd timestamps (no evidence at that time) withhold.
+    """
+    problems = []
+    sampling = (data.get("inspection") or {}).get("sampling") or {}
+    frames = sampling.get("frames_checked") or []
+    if not frames:
+        return problems
+    by_id, by_ref = {}, {}
+    for _where, block in _all_blocks(data):
+        for item in _sufficient_items(block):
+            by_id.setdefault(item.get("id"), []).append(item)
+            by_ref.setdefault(item["reference"].strip(), []).append(item)
+    for i, fr in enumerate(frames):
+        if not isinstance(fr, dict):
+            continue
+        w = f"inspection.sampling.frames_checked[{i}]"
+        time_s = fr.get("time_s")
+        ev_id = (fr.get("evidence_id") or "").strip()
+        ev_ref = (fr.get("evidence_reference") or "").strip()
+        if not ev_id and not ev_ref:
+            problems.append(
+                f"{w}: sampled frame at {time_s}s references no evidence item "
+                "(evidence_id/evidence_reference required; unbound sampling "
+                "cannot PASS)")
+            continue
+        candidates = by_id.get(ev_id, []) if ev_id else by_ref.get(ev_ref, [])
+        if ev_id and ev_ref:
+            candidates = [c for c in candidates
+                          if c["reference"].strip() == ev_ref]
+        named = ev_id or ev_ref
+        if not candidates:
+            problems.append(
+                f"{w}: sampled frame at {time_s}s references unknown or "
+                f"insufficient evidence {named!r}")
+        elif ev_id and len(candidates) > 1 and not ev_ref:
+            problems.append(
+                f"{w}: evidence_id {ev_id!r} is ambiguous ({len(candidates)} "
+                "sufficient items share it); use unique evidence ids or "
+                "add evidence_reference to disambiguate")
+        elif ev_id and ev_ref and not any(
+                c["reference"].strip() == ev_ref for c in candidates):
+            problems.append(
+                f"{w}: evidence_id {ev_id!r} does not match "
+                f"evidence_reference {ev_ref!r}")
+        elif not any(_location_covers_time(c.get("location"), time_s)
+                     for c in candidates):
+            problems.append(
+                f"{w}: evidence {named!r} location does not record a "
+                f"timestamp covering {time_s}s (sampling record must match "
+                "evidence location)")
+    return problems
 
 
 def _effective_status(block):
@@ -432,6 +558,7 @@ def manifest_body(data, base=None):
     return {"canongate_version": VERSION, "schema": SCHEMA_VERSION,
             "scene_id": (data.get("scene") or {}).get("id", ""),
             "checklist_sha256": checklist_digest(data),
+            "required_artifacts": sorted(required_artifact_names(data)),
             "evidence_sha256": evidence, "artifacts": artifacts,
             "missing_evidence": sorted(set(missing_evidence)),
             "missing_artifacts": sorted(set(missing_artifacts))}
@@ -526,6 +653,7 @@ def gate(data, verify_base=None):
             withholds.append("inspection.sampling.scene_boundaries_checked: not checked")
         if not sampling.get("transitions_checked"):
             withholds.append("inspection.sampling.transitions_checked: not checked")
+        withholds.extend(_sampling_evidence_problems(data))
 
     for r in data.get("references") or []:
         record(f"reference {r['id']!r} fault check", r)
@@ -544,12 +672,25 @@ def gate(data, verify_base=None):
     if not data.get("failure_patterns_checked"):
         withholds.append("failure_patterns_checked: empty — check against failure-pattern catalog")
 
-    # Artifacts named in the checklist are part of the release record:
-    # missing or changed artifacts fail, unsealed artifacts withhold.
-    for name, art in (data.get("artifacts") or {}).items():
+    # Required artifacts are part of the release record. The clip is
+    # always required (artifacts empty cannot PASS); storyboard /
+    # prompt / reference are required only when configured. A required
+    # artifact absent from the record withholds; a named artifact whose
+    # file is missing or changed fails; unsealed withholds. Optional
+    # artifacts with no reference are simply not part of the record.
+    artifacts = data.get("artifacts") or {}
+    required_names = required_artifact_names(data)
+    for name in sorted(required_names):
+        art = artifacts.get(name)
+        if not isinstance(art, dict) or not (art.get("reference") or "").strip():
+            withholds.append(
+                f"artifact {name!r}: required artifact missing from record "
+                "(clip is always mandatory; configure storyboard/prompt/"
+                "reference via required_artifacts)")
+    for name, art in artifacts.items():
         ref = (art.get("reference") or "").strip()
         if not ref:
-            withholds.append(f"artifact {name!r}: no reference recorded")
+            continue  # required case already withheld above
         elif verify_base is None:
             withholds.append(f"artifact {name!r}: not verified against disk — "
                              "PASS requires existing, hash-sealed artifacts")
@@ -638,9 +779,16 @@ def render_report(data, result):
                   "and no unresolved contradiction is recorded.",
                   "",
                   "**Sampling honesty:** this PASS covers the sampled frames/timestamps "
-                  "listed below. It is not a guarantee that every frame of the whole "
+                  "listed below, each bound to a sufficient evidence item at a matching "
+                  "recorded location. It is not a guarantee that every frame of the whole "
                   "clip is correct. Evidence exists != evidence supports != verified; "
-                  "sufficiency judgements are recorded per claim.", ""]
+                  "sufficiency judgements are recorded per claim.",
+                  "",
+                  "**Hash integrity != reviewer authenticity:** SHA-256 seals prove the "
+                  "evidence/artifact bytes are unchanged since sealing. They do not prove "
+                  "who reviewed them, that the evidence came from this clip/take, or that "
+                  "the sufficiency judgement was honest. CanonGate has no signing keys; "
+                  "reviewer identity and judgement remain matters of trust and record.", ""]
     if result["failures"]:
         lines += ["### Failures", ""] + [f"- {x}" for x in result["failures"]] + [""]
     if result["withholds"]:
@@ -696,7 +844,9 @@ def render_report(data, result):
     frames = sampling.get("frames_checked") or []
     if frames:
         for fr in frames:
-            lines.append(f"  - {fr.get('time_s')}s {fr.get('label', '')}".rstrip())
+            bound = fr.get("evidence_id") or fr.get("evidence_reference") or "UNBOUND"
+            lines.append(f"  - {fr.get('time_s')}s {fr.get('label', '')} "
+                         f"[evidence: {bound}]".rstrip())
     else:
         lines.append("  - (none recorded)")
     lines += ["", "Sampled frames passed is the claim; the whole clip is not thereby guaranteed.", "",
@@ -711,6 +861,15 @@ def render_report(data, result):
         lines += ["", "### Contradictions", ""]
         for c in contradictions:
             lines.append(f"- `{c.get('id', '?')}` {c.get('status')}: {c.get('description')}")
+    lines += ["", "## Artifacts (clip always required)", ""]
+    artifacts = data.get("artifacts") or {}
+    required_names = required_artifact_names(data)
+    for name in sorted(set(artifacts) | required_names):
+        art = artifacts.get(name) or {}
+        ref = (art.get("reference") or "").strip()
+        lines.append(f"- `{name}` {'required' if name in required_names else 'optional'}: "
+                     + (f"`{ref}` sha256: {art.get('sha256') or 'UNSEALED'}"
+                        if ref else "MISSING from record"))
     lines += ["", "## Failure patterns checked", ""]
     patterns = data.get("failure_patterns_checked") or []
     lines += [f"- `{p}`" for p in patterns] or ["- (none recorded)"]

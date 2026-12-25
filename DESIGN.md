@@ -87,7 +87,8 @@ the record and the refusal.
     ],
     "sampling": {
       "strategy": "frame zero + half-second beat frames + boundaries",
-      "frames_checked": [{"time_s": 0.0, "label": "frame zero"}],
+      "frames_checked": [{"time_s": 0.0, "label": "frame zero",
+                          "evidence_id": "ev-frame-zero"}],
       "scene_boundaries_checked": true,
       "transitions_checked": true
     }
@@ -104,10 +105,12 @@ the record and the refusal.
        "description": "storyboard door left vs prompt door right"}
     ]
   },
+  "required_artifacts": ["clip", "storyboard", "prompt"],
   "artifacts": {
-    "prompt": {"reference": "notes/prompt-v1.md", "sha256": "..."},
-    "storyboard": {"reference": "refs/panel-4.png"},
-    "clip": {"reference": "clips/take1.mp4"}
+    "prompt": {"reference": "notes/prompt-v1.md", "sha256": "...", "required": true},
+    "storyboard": {"reference": "refs/panel-4.png", "required": true},
+    "reference": {"reference": "refs/character-sheet.png", "required": false},
+    "clip": {"reference": "clips/take1.mp4", "sha256": "...", "required": true}
   },
   "failure_patterns_checked": ["trading-settled-elements", "..."]
 }
@@ -131,14 +134,18 @@ Rules enforced by `canongate.py validate`:
 - Beat times are non-negative numbers with labels.
 - Failure-pattern names come from the catalog below; unknown names are
   invalid, so the catalog stays a shared vocabulary rather than free text.
+- `required_artifacts` is a list of artifact names; per-artifact
+  `required` is a boolean. The clip is required regardless (below).
+- Sampling `frames_checked` entries carry `evidence_id` (or
+  `evidence_reference`) binding them to evidence items (below).
 
 ## Gate verdicts
 
 | Verdict | Meaning |
 |---|---|
-| `PASS` | Strictly: every settled element, full view, frame zero, every critical beat, every reference fault-check and the three-way consistency check passed with evidence **judged sufficient for its exact claim at a recorded location**; every mandatory requirement is mapped; the sampling record lists actual frames/timestamps, strategy, scene boundaries and transitions; no unresolved contradiction; at least one failure pattern checked; **every sufficient evidence file and named artifact exists on disk and matches its recorded SHA-256 seal** (verified by default, no flag); and, if frozen, checklist/evidence/artifact hashes still match the manifest and the freeze was complete. PASS is never issued from the record alone. PASS covers the sampled frames — it is not a whole-clip guarantee. |
+| `PASS` | Strictly: every settled element, full view, frame zero, every critical beat, every reference fault-check and the three-way consistency check passed with evidence **judged sufficient for its exact claim at a recorded location**; every mandatory requirement is mapped; the sampling record lists actual frames/timestamps, strategy, scene boundaries and transitions; no unresolved contradiction; at least one failure pattern checked; **the clip artifact is present in the record** (always mandatory; storyboard/prompt/reference when configured required) and **every sufficient evidence file and named artifact exists on disk and matches its recorded SHA-256 seal** (verified by default, no flag); **every sampled frame references a sufficient evidence item whose recorded location timestamp covers the sampled time**; and, if frozen, checklist/evidence/artifact hashes still match the manifest and the freeze was complete. PASS is never issued from the record alone. PASS covers the sampled frames — it is not a whole-clip guarantee. |
 | `FAIL` | Something settled is broken or approval is invalid: a failed element, beat, reference or consistency check; an unresolved contradiction; sufficient evidence or artifact file missing, or hash-mismatched against its seal; evidence/artifact/checklist changed after freeze; an incomplete freeze with missing files; a tampered manifest; evidence escaping the project. Regenerate, repair, or re-freeze; do not present with faults listed. |
-| `WITHHOLD` | Not proven: something is unverified, evidence-free, evidence-insufficient, evidence-unsealed (no SHA-256 recorded), blank-location evidence, unmapped, unsampled, or missing (including frame zero itself, the beat list, the sampling record, or the pattern check). Withholding is honest; passing on hope is not. WITHHOLD cannot be manually overridden to PASS: `mark --status pass` without sufficient, located evidence is a rejected transition and writes nothing. |
+| `WITHHOLD` | Not proven: something is unverified, evidence-free, evidence-insufficient, evidence-unsealed (no SHA-256 recorded), blank-location evidence, unmapped, unsampled, sampling-unbound (sampled frame with no/unknown/insufficient evidence reference, or evidence location timestamp not covering the sampled time), or missing (including frame zero itself, the beat list, the sampling record, the pattern check, or a required artifact — the clip always, storyboard/prompt/reference when configured). Withholding is honest; passing on hope is not. WITHHOLD cannot be manually overridden to PASS: `mark --status pass` without sufficient, located evidence is a rejected transition and writes nothing. |
 
 An empty settled-element list withholds: nothing was settled, so nothing
 can pass.
@@ -174,6 +181,44 @@ present and sealed. (Hash-locking added after independent review,
 2026-12-25; default verification after GPT code audit the same day —
 see `docs/reviews/`.)
 
+### Required artifacts: clip mandatory, others configurable
+
+A PASS about a clip that is not in the record is meaningless.
+`artifacts: {}` withholds, and `"clip"` cannot be configured away:
+it is required whether or not it appears in `required_artifacts`.
+Storyboard, prompt and reference artifacts (or any other named
+artifact) become required when listed in `required_artifacts` or
+marked `"required": true`. A required artifact absent from the
+record (or with a blank reference) withholds; a named artifact whose
+file is missing or hash-mismatched fails; an unsealed named artifact
+withholds. Optional artifacts with no reference are not part of the
+record and do not block PASS. `freeze --require-pass` therefore
+refuses a record with no clip.
+
+### Sampling bound to evidence
+
+A list of timestamps is a claim, not inspection. Every
+`frames_checked` entry must reference a sufficient evidence item —
+by `evidence_id` (resolving unambiguously among sufficient items) or
+by `evidence_reference` path — whose recorded location carries a
+timestamp covering the entry's `time_s` (`t=1.5s`, `t=1.5s ±0.5s`,
+ranges, `frame 0` for t=0). No reference, unknown/insufficient
+evidence, a location with no parseable timestamp, or a timestamp
+that does not cover the sampled time (the absurd-timestamp case)
+withholds. The report prints the binding per sampled frame.
+
+### Hash integrity != reviewer authenticity
+
+SHA-256 seals and freeze manifests prove **integrity**: these bytes
+are unchanged since sealing, and approval does not transfer to
+changed bytes. They do not prove **authenticity**: who the reviewer
+was, that the evidence frame came from this clip/take rather than a
+better one sealed in its place, or that the sufficiency judgement
+was honest. CanonGate has no signing keys and does no identity
+verification; reviewer identity and judgement remain matters of
+trust, process, and record. The PASS report states this distinction
+explicitly so a hash is never mistaken for a signature.
+
 ### Freeze / manifest integrity
 
 `freeze` binds approval to exact versions. The manifest records
@@ -206,8 +251,10 @@ JSON and never passes.
   ears that heard them. An unheard soundtrack is `unverified`, not pass.
 - **Sampling honesty.** Record the actual frames/timestamps checked,
   the sampling strategy, and whether scene boundaries and transitions
-  were checked. The report states sampled frames passed; it never
-  claims the whole clip is guaranteed.
+  were checked. Bind each sampled frame to a sufficient evidence item
+  at a matching recorded timestamp; unbound timestamps withhold. The
+  report states sampled frames passed; it never claims the whole clip
+  is guaranteed.
 
 ## Reference-fault check
 

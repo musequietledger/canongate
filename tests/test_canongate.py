@@ -208,8 +208,9 @@ class HashLockTests(unittest.TestCase):
             for item in block.get("evidence_items") or []:
                 item["reference"] = "frame-0000.png"
                 item["sha256"] = digest
+        data["required_artifacts"] = ["clip"]
         data["artifacts"] = {"clip": {"reference": "frame-0000.png",
-                                      "sha256": digest}}
+                                      "sha256": digest, "required": True}}
         return data
 
     def test_verify_evidence_passes_when_hashes_match(self):
@@ -345,7 +346,9 @@ class AdversarialTests(unittest.TestCase):
             block["evidence_sha256"] = digest
             for item in block.get("evidence_items") or []:
                 item["reference"] = "frame-0000.png"; item["sha256"] = digest
-        data["artifacts"] = {"prompt": {"reference": "prompt.md"}}
+        data["required_artifacts"] = ["clip", "prompt"]
+        data["artifacts"] = {"prompt": {"reference": "prompt.md", "required": True},
+                             "clip": {"reference": "frame-0000.png", "required": True}}
         path = self._write(tmp, data)
         self.assertEqual(self.run_cli("freeze", str(path), "--verify-evidence",
                                       "--require-pass"), 0)
@@ -516,3 +519,123 @@ class Audit021RegressionTests(unittest.TestCase):
             self.assertEqual(
                 self.run_cli("freeze", str(path), "--require-pass"), 1)
             self.assertEqual(path.read_text(), before)  # nothing frozen
+
+
+class Audit022RegressionTests(unittest.TestCase):
+    """GPT exact-commit audit: clip mandatory, sampling bound to evidence."""
+
+    def run_cli(self, *argv):
+        return canongate.main(list(argv))
+
+    def test_artifacts_empty_cannot_pass(self):
+        data = load_example()
+        data["artifacts"] = {}
+        data["required_artifacts"] = []
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        self.assertTrue(any("'clip'" in w and "required artifact" in w
+                            for w in result["withholds"]))
+
+    def test_clip_cannot_be_configured_away(self):
+        data = load_example()
+        del data["artifacts"]["clip"]
+        data["required_artifacts"] = ["storyboard", "prompt"]
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        self.assertTrue(any("'clip'" in w for w in result["withholds"]))
+
+    def test_clip_unsealed_or_missing_file_cannot_pass(self):
+        data = load_example()
+        data["artifacts"]["clip"].pop("sha256")
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        data = load_example()
+        data["artifacts"]["clip"]["reference"] = "clips/no-such-take.mp4"
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "FAIL")
+
+    def test_configured_storyboard_prompt_reference_required(self):
+        for name in ("storyboard", "prompt", "reference"):
+            data = load_example()
+            data["required_artifacts"] = ["clip", name]
+            data["artifacts"].pop(name, None)
+            result = canongate.gate(data, verify_base=EXAMPLE.parent)
+            self.assertEqual(result["verdict"], "WITHHOLD", name)
+            self.assertTrue(any(f"'{name}'" in w for w in result["withholds"]))
+        # Per-artifact flag also configures requirement.
+        data = load_example()
+        data["required_artifacts"] = ["clip"]
+        data["artifacts"]["reference"] = {"reference": "", "required": True}
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        # Optional empty artifacts do not block an otherwise valid PASS.
+        data = load_example()
+        data["required_artifacts"] = ["clip"]
+        for art in data["artifacts"].values():
+            art.pop("required", None)
+        data["artifacts"]["reference"] = {"reference": "", "required": False}
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "PASS")
+
+    def test_sampling_frame_without_evidence_reference_withholds(self):
+        data = load_example()
+        del data["inspection"]["sampling"]["frames_checked"][0]["evidence_id"]
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        self.assertTrue(any("references no evidence" in w
+                            for w in result["withholds"]))
+
+    def test_sampling_absurd_timestamp_cannot_pass(self):
+        data = load_example()
+        frame = data["inspection"]["sampling"]["frames_checked"][0]
+        frame["time_s"] = 9999.0  # evidence location is t=0.0s
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        self.assertTrue(any("does not record a timestamp covering" in w
+                            for w in result["withholds"]))
+
+    def test_sampling_unknown_or_insufficient_evidence_withholds(self):
+        data = load_example()
+        data["inspection"]["sampling"]["frames_checked"][0]["evidence_id"] = "ev-nope"
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        data = load_example()
+        data["inspection"]["frame_zero"]["evidence_items"][0]["sufficiency"] = "insufficient"
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+
+    def test_sampling_evidence_reference_binding_passes(self):
+        data = load_example()
+        frame = data["inspection"]["sampling"]["frames_checked"][0]
+        del frame["evidence_id"]
+        frame["evidence_reference"] = "frames/frame-0000.png"
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "PASS")
+
+    def test_sampling_ambiguous_evidence_id_withholds(self):
+        data = load_example()
+        # Duplicate the frame-zero evidence id on another sufficient item.
+        data["settled_elements"][0]["evidence_items"][0]["id"] = "ev-frame-zero"
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        self.assertTrue(any("ambiguous" in w for w in result["withholds"]))
+
+    def test_freeze_require_pass_refuses_missing_clip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            import shutil
+            shutil.copytree(EXAMPLE.parent, tmp, dirs_exist_ok=True)
+            path = Path(tmp) / "lighthouse-keeper.json"
+            data = json.loads(path.read_text())
+            data["artifacts"] = {}
+            path.write_text(json.dumps(data))
+            before = path.read_text()
+            self.assertEqual(self.run_cli("freeze", str(path), "--require-pass"), 1)
+            self.assertEqual(path.read_text(), before)
+
+    def test_report_distinguishes_hash_integrity_from_authenticity(self):
+        data = load_example()
+        text = canongate.render_report(
+            data, canongate.gate(data, verify_base=EXAMPLE.parent))
+        self.assertIn("Hash integrity != reviewer authenticity", text)
+        self.assertIn("[evidence: ev-frame-zero]", text)
+        self.assertIn("`clip` required", text)

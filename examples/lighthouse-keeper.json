@@ -7,7 +7,7 @@
       "status": "pass",
       "evidence_items": [
         {
-          "id": "ev-1",
+          "id": "ev-consistency",
           "reference": "notes/consistency-check.md",
           "type": "note",
           "claim": "Model, storyboard and prompt agree on beats, timings and scope",
@@ -38,7 +38,7 @@
         "time_s": 1.5,
         "evidence_items": [
           {
-            "id": "ev-1",
+            "id": "ev-beat-door-closes",
             "reference": "frames/frame-0100.png",
             "type": "frame",
             "claim": "Beat 'door closes' occurs as settled",
@@ -56,7 +56,7 @@
         "time_s": 4.5,
         "evidence_items": [
           {
-            "id": "ev-1",
+            "id": "ev-beat-stair-turn",
             "reference": "frames/frame-0400.png",
             "type": "frame",
             "claim": "Beat 'stair turn' occurs as settled",
@@ -74,7 +74,7 @@
         "time_s": 8.0,
         "evidence_items": [
           {
-            "id": "ev-1",
+            "id": "ev-beat-match-strike",
             "reference": "frames/frame-0750.png",
             "type": "frame",
             "claim": "Beat 'match strike' occurs as settled",
@@ -91,7 +91,7 @@
       "status": "pass",
       "evidence_items": [
         {
-          "id": "ev-1",
+          "id": "ev-frame-zero",
           "reference": "frames/frame-0000.png",
           "type": "frame",
           "claim": "Frame zero staging correct",
@@ -107,11 +107,20 @@
       "status": "pass",
       "evidence_items": [
         {
-          "id": "ev-1",
+          "id": "ev-full-view",
           "reference": "contact-sheet.png",
           "type": "frame",
           "claim": "Whole clip inspected before detail",
           "location": "full 10s clip",
+          "sufficiency": "sufficient",
+          "sha256": "ec4b8df8d9e4cd73336d4d294a30784e29ef9af8441b57b3c37d85b8acecb75c"
+        },
+        {
+          "id": "ev-final-frame",
+          "reference": "contact-sheet.png",
+          "type": "frame",
+          "claim": "Final frame inspected: lamp lit, keeper at lamp",
+          "location": "t=10.0s final frame",
           "sufficiency": "sufficient",
           "sha256": "ec4b8df8d9e4cd73336d4d294a30784e29ef9af8441b57b3c37d85b8acecb75c"
         }
@@ -122,47 +131,58 @@
       "frames_checked": [
         {
           "time_s": 0.0,
-          "label": "frame zero"
+          "label": "frame zero",
+          "evidence_id": "ev-frame-zero"
         },
         {
           "time_s": 1.0,
-          "label": "pre-door"
+          "label": "pre-door",
+          "evidence_id": "ev-beat-door-closes"
         },
         {
           "time_s": 1.5,
-          "label": "door closes"
+          "label": "door closes",
+          "evidence_id": "ev-beat-door-closes"
         },
         {
           "time_s": 2.0,
-          "label": "post-door"
+          "label": "post-door",
+          "evidence_id": "ev-beat-door-closes"
         },
         {
           "time_s": 4.0,
-          "label": "pre-turn"
+          "label": "pre-turn",
+          "evidence_id": "ev-beat-stair-turn"
         },
         {
           "time_s": 4.5,
-          "label": "stair turn"
+          "label": "stair turn",
+          "evidence_id": "ev-beat-stair-turn"
         },
         {
           "time_s": 5.0,
-          "label": "post-turn"
+          "label": "post-turn",
+          "evidence_id": "ev-beat-stair-turn"
         },
         {
           "time_s": 7.5,
-          "label": "pre-match"
+          "label": "pre-match",
+          "evidence_id": "ev-beat-match-strike"
         },
         {
           "time_s": 8.0,
-          "label": "match strike"
+          "label": "match strike",
+          "evidence_id": "ev-beat-match-strike"
         },
         {
           "time_s": 8.5,
-          "label": "lamp lit"
+          "label": "lamp lit",
+          "evidence_id": "ev-beat-match-strike"
         },
         {
           "time_s": 10.0,
-          "label": "final frame"
+          "label": "final frame",
+          "evidence_id": "ev-final-frame"
         }
       ],
       "scene_boundaries_checked": true,
@@ -178,7 +198,7 @@
       "status": "pass",
       "evidence_items": [
         {
-          "id": "ev-1",
+          "id": "ev-ref-character-sheet-v2",
           "reference": "refs/character-sheet-v2.png",
           "type": "frame",
           "claim": "Reference character-sheet-v2 carries no fault",
@@ -195,7 +215,7 @@
       "status": "pass",
       "evidence_items": [
         {
-          "id": "ev-1",
+          "id": "ev-ref-storyboard-panel-4",
           "reference": "refs/storyboard-panel-4.png",
           "type": "frame",
           "claim": "Reference storyboard-panel-4 carries no fault",
@@ -234,7 +254,7 @@
       "prompt_ref": "prompt v1: enter, climb, light lamp",
       "evidence_items": [
         {
-          "id": "ev-1",
+          "id": "ev-coat-and-beard",
           "reference": "frames/frame-0000.png",
           "type": "frame",
           "claim": "Keeper wears the yellow oilskin coat, grey beard, no hat",
@@ -258,7 +278,7 @@
       "prompt_ref": "prompt v1: enter, climb, light lamp",
       "evidence_items": [
         {
-          "id": "ev-1",
+          "id": "ev-door-entry",
           "reference": "frames/frame-0000.png",
           "type": "frame",
           "claim": "Keeper enters through the tower door at frame left, door closes behind him",
@@ -282,7 +302,7 @@
       "prompt_ref": "prompt v1: enter, climb, light lamp",
       "evidence_items": [
         {
-          "id": "ev-1",
+          "id": "ev-stair-direction",
           "reference": "frames/frame-0300.png",
           "type": "frame",
           "claim": "Spiral stair ascends clockwise, keeper climbs without reversing",
@@ -306,7 +326,7 @@
       "prompt_ref": "prompt v1: enter, climb, light lamp",
       "evidence_items": [
         {
-          "id": "ev-1",
+          "id": "ev-lamp-dark-until-match",
           "reference": "frames/frame-0750.png",
           "type": "frame",
           "claim": "Lamp room dark until the match strike at ~8s, then warm light only from the lamp",
@@ -330,7 +350,7 @@
       "prompt_ref": "prompt v1: enter, climb, light lamp",
       "evidence_items": [
         {
-          "id": "ev-1",
+          "id": "ev-no-exterior-cutaway",
           "reference": "contact-sheet.png",
           "type": "frame",
           "claim": "Single interior shot for the whole clip, no cut to the sea or tower exterior",
@@ -370,15 +390,23 @@
   "artifacts": {
     "prompt": {
       "reference": "notes/prompt-v1.md",
-      "sha256": "8993f374728675ce687eee11898e16a2f5349592f2b0278afcfbff307ade3c03"
+      "sha256": "8993f374728675ce687eee11898e16a2f5349592f2b0278afcfbff307ade3c03",
+      "required": true
     },
     "storyboard": {
       "reference": "refs/storyboard-panel-4.png",
-      "sha256": "c62e534fddbcdd354cdb1aeeb3eb27a1baa8f4714d3ea8d7ddbadb55c9a0258f"
+      "sha256": "c62e534fddbcdd354cdb1aeeb3eb27a1baa8f4714d3ea8d7ddbadb55c9a0258f",
+      "required": true
     },
     "clip": {
       "reference": "clips/lighthouse-keeper-take1.mp4",
-      "sha256": "4302652f9a4ac0c071332cda19762543ab20222d334674607729b91bcf5dded7"
+      "sha256": "4302652f9a4ac0c071332cda19762543ab20222d334674607729b91bcf5dded7",
+      "required": true
     }
-  }
+  },
+  "required_artifacts": [
+    "clip",
+    "storyboard",
+    "prompt"
+  ]
 }

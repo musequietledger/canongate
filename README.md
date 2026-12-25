@@ -43,12 +43,27 @@ claim instead of evidence.
    rendered. A recorded unresolved contradiction cannot pass.
 8. **Traceability.** Mandatory requirements map to settled elements;
    unmapped mandatory requirements withhold.
-9. **Sampling honesty.** The record lists actual frames/timestamps
-   checked, strategy, scene boundaries and transitions. Sampled frames
-   passed is the claim — not a whole-clip guarantee.
-10. **Freeze binds approval.** `freeze` hash-binds checklist, evidence
+9. **Sampling honesty, bound to evidence.** The record lists actual
+   frames/timestamps checked, strategy, scene boundaries and
+   transitions. Every sampled frame must reference a sufficient
+   evidence item (`evidence_id` or `evidence_reference`) whose recorded
+   location timestamp covers that frame's time — an unreferenced or
+   absurd timestamp cannot pass. Sampled frames passed is the claim —
+   not a whole-clip guarantee.
+10. **The clip is mandatory.** PASS requires the video clip artifact
+    present in the record, on disk, and hash-bound; `artifacts: {}`
+    cannot pass and the clip cannot be configured away.
+    Storyboard/prompt/reference artifacts are required only when
+    configured (`required_artifacts` list or per-artifact
+    `"required": true`); a missing required artifact withholds.
+11. **Freeze binds approval.** `freeze` hash-binds checklist, evidence
     and artifacts (prompt/storyboard/clip) into a manifest whose digest
     travels in the report. Changed files do not inherit approval.
+12. **Hash integrity != reviewer authenticity.** Seals prove bytes are
+    unchanged since sealing. They do not prove who reviewed them, that
+    evidence came from this clip/take, or that a sufficiency judgement
+    was honest. CanonGate has no signing keys; reviewer identity and
+    judgement remain matters of trust and record.
 
 ## Quick start
 
@@ -113,6 +128,13 @@ python3 -m unittest discover -s tests -v
 - PASS with sufficient evidence but blank claim location → **WITHHOLD**;
   `mark --sufficiency sufficient` without `--location` is rejected
 - PASS with frame zero missing or uninspected → **WITHHOLD**
+- PASS with no clip artifact in the record (`artifacts: {}`), or a
+  configured required storyboard/prompt/reference artifact missing
+  → **WITHHOLD**; clip file missing/changed → **FAIL**, unsealed →
+  **WITHHOLD**
+- PASS with a sampled frame referencing no evidence item, unknown/
+  insufficient evidence, or an evidence location whose timestamp does
+  not cover the sampled time (absurd timestamps) → **WITHHOLD**
 - PASS with no critical beats listed, no reference fault-check, no
   model/storyboard/prompt consistency check, or no failure patterns
   checked → **WITHHOLD**
@@ -135,10 +157,13 @@ protocol, and the failure-pattern catalog.
 
 ## Status
 
-Version 0.2.1, local-first. (0.2.1: default check verifies evidence
-files exist and match their seals; blank evidence location cannot
-pass; incomplete freezes are explicit and cannot pass — GPT code
-audit, 2026-12-25.) The checklist format and verdict rules are the
+Version 0.2.2, local-first. (0.2.2: clip artifact mandatory and
+hash-bound for PASS, other artifacts configurable-required; sampled
+frames bound to sufficient evidence at matching timestamps; hash
+integrity distinguished from reviewer authenticity. 0.2.1: default
+check verifies evidence files exist and match their seals; blank
+evidence location cannot pass; incomplete freezes are explicit and
+cannot pass — GPT code audits, 2026-12-25.) The checklist format and verdict rules are the
 product; the CLI is deliberately small. Independent reviews are recorded
 in `docs/reviews/`.
 
