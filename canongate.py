@@ -31,11 +31,12 @@ import hashlib
 import json
 import os
 import re
+import struct
 import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 SCHEMA_VERSION = "0.2"
 STATUSES = ("pass", "fail", "unverified")
 SUFFICIENCY = ("sufficient", "insufficient", "unjudged")
@@ -148,7 +149,7 @@ def _check_evidence_items(block, where, errors):
         _check_reference(item.get("reference", ""), f"{w}.reference", errors)
         if item.get("type", "other") not in EVIDENCE_TYPES:
             errors.append(f"{w}.type: must be one of {EVIDENCE_TYPES}")
-        for f in ("claim", "location"):
+        for f in ("claim", "location", "frame_id", "region"):
             if f in item and not _is_str(item[f]):
                 errors.append(f"{w}.{f}: must be a string")
         if item.get("sufficiency", "unjudged") not in SUFFICIENCY:
@@ -282,7 +283,8 @@ def validate(data):
                         t = fr.get("time_s")
                         if not isinstance(t, (int, float)) or isinstance(t, bool) or t < 0:
                             errors.append(f"{w}.time_s: must be a number >= 0")
-                        for f in ("label", "evidence_id", "evidence_reference"):
+                        for f in ("label", "evidence_id", "evidence_reference",
+                                  "frame_id", "region"):
                             if f in fr and not _is_str(fr[f]):
                                 errors.append(f"{w}.{f}: must be a string")
 
@@ -417,14 +419,372 @@ def _location_covers_time(location, time_s):
     return False
 
 
-def _sampling_evidence_problems(data):
-    """Bind every sampled frame to a sufficient evidence item.
+# ------------------------------------------------- genuine video / image
 
-    Each frames_checked entry must reference an evidence item (by
-    evidence_id, which must resolve unambiguously, or by
-    evidence_reference path) judged sufficient, whose recorded
-    location timestamp covers the entry's time_s. Unreferenced or
-    absurd timestamps (no evidence at that time) withhold.
+VIDEO_EXTENSIONS = {
+    ".mp4": "iso", ".m4v": "iso", ".mov": "iso", ".3gp": "iso",
+    ".webm": "webm", ".mkv": "matroska", ".avi": "avi",
+}
+
+
+def _probe_iso(fh, size):
+    """MP4/MOV: ftyp + moov/mvhd duration + a vide handler track."""
+    duration = None
+    has_video = False
+    brand = None
+
+    def boxes(start, end, depth):
+        nonlocal duration, has_video, brand
+        pos = start
+        while pos + 8 <= end:
+            fh.seek(pos)
+            header = fh.read(16)
+            if len(header) < 8:
+                return "truncated box header"
+            box_size, box_type = struct.unpack(">I4s", header[:8])
+            header_len = 8
+            if box_size == 1:
+                if len(header) < 16:
+                    return "truncated largesize box"
+                box_size = struct.unpack(">Q", header[8:16])[0]
+                header_len = 16
+            elif box_size == 0:
+                box_size = end - pos
+            if box_size < header_len or pos + box_size > end:
+                return f"box {box_type!r} size out of bounds"
+            body = pos + header_len
+            body_end = pos + box_size
+            if depth == 0 and pos == 0 and box_type != b"ftyp":
+                return "first box is not ftyp"
+            if box_type == b"ftyp":
+                fh.seek(body)
+                brand = fh.read(4)
+                if len(brand) < 4 or not all(32 <= c < 127 for c in brand):
+                    return "ftyp major brand unreadable"
+            elif box_type in (b"moov", b"trak", b"mdia") and depth < 4:
+                err = boxes(body, body_end, depth + 1)
+                if err:
+                    return err
+            elif box_type == b"mvhd":
+                fh.seek(body)
+                data = fh.read(min(32, body_end - body))
+                if len(data) < 20:
+                    return "mvhd too short"
+                version = data[0]
+                if version == 1:
+                    if len(data) < 32:
+                        return "mvhd v1 too short"
+                    timescale, dur = struct.unpack(">IQ", data[20:32])
+                else:
+                    timescale, dur = struct.unpack(">II", data[12:20])
+                if timescale <= 0 or dur <= 0:
+                    return "mvhd timescale/duration not positive"
+                duration = dur / timescale
+            elif box_type == b"hdlr":
+                fh.seek(body)
+                data = fh.read(min(12, body_end - body))
+                if len(data) >= 12 and data[8:12] == b"vide":
+                    has_video = True
+            pos += box_size
+        return None
+
+    err = boxes(0, size, 0)
+    if err:
+        return None, None, err
+    if brand is None:
+        return None, None, "no ftyp box"
+    if duration is None:
+        return None, None, "no parseable moov/mvhd duration"
+    if not has_video:
+        return None, None, "no vide handler track (not a video)"
+    return "iso", duration, None
+
+
+def _ebml_id(fh):
+    first = fh.read(1)
+    if not first:
+        return None
+    b = first[0]
+    if b == 0:
+        return None
+    length = 1
+    mask = 0x80
+    while length <= 4 and not (b & mask):
+        length += 1
+        mask >>= 1
+    if length > 4:
+        return None
+    rest = fh.read(length - 1)
+    if len(rest) < length - 1:
+        return None
+    return first + rest
+
+
+def _ebml_size(fh):
+    first = fh.read(1)
+    if not first:
+        return None, False
+    b = first[0]
+    if b == 0:
+        return None, False
+    length = 1
+    mask = 0x80
+    while length <= 8 and not (b & mask):
+        length += 1
+        mask >>= 1
+    if length > 8:
+        return None, False
+    rest = fh.read(length - 1)
+    if len(rest) < length - 1:
+        return None, False
+    value = b & (mask - 1)
+    for c in rest:
+        value = (value << 8) | c
+    unknown = value == (1 << (7 * length)) - 1
+    return value, unknown
+
+
+def _probe_ebml(fh, size):
+    """WebM/Matroska: EBML DocType + Segment with a video track."""
+    fh.seek(0)
+    if fh.read(4) != b"\x1a\x45\xdf\xa3":
+        return None, None, "no EBML signature"
+    state = {"doctype": None, "duration": None, "scale": 1_000_000,
+             "video": False}
+    masters = {b"\x1a\x45\xdf\xa3", b"\x18\x53\x80\x67", b"\x15\x49\xa9\x66",
+               b"\x16\x54\xae\x6b", b"\xae"}
+
+    def walk(start, end, depth, budget):
+        pos = start
+        while pos < end and budget[0] > 0:
+            budget[0] -= 1
+            fh.seek(pos)
+            eid = _ebml_id(fh)
+            if eid is None:
+                return "unparseable EBML element id"
+            esize, unknown = _ebml_size(fh)
+            if esize is None:
+                return "unparseable EBML element size"
+            body = fh.tell()
+            body_end = end if unknown else body + esize
+            if body_end > size:
+                return "EBML element extends past end of file"
+            if eid in masters and depth < 5:
+                err = walk(body, body_end, depth + 1, budget)
+                if err:
+                    return err
+            elif eid == b"\x42\x82":  # DocType
+                fh.seek(body)
+                state["doctype"] = fh.read(min(esize, 64)).decode(
+                    "ascii", "replace").strip("\x00")
+            elif eid == b"\x2a\xd7\xb1":  # TimestampScale
+                fh.seek(body)
+                raw = fh.read(min(esize, 8))
+                state["scale"] = int.from_bytes(raw, "big") or 1_000_000
+            elif eid == b"\x44\x89":  # Duration (float, in scale units)
+                fh.seek(body)
+                raw = fh.read(esize)
+                if len(raw) == 4:
+                    state["duration"] = struct.unpack(">f", raw)[0]
+                elif len(raw) == 8:
+                    state["duration"] = struct.unpack(">d", raw)[0]
+            elif eid == b"\x83":  # TrackType: 1 = video
+                fh.seek(body)
+                raw = fh.read(min(esize, 8))
+                if int.from_bytes(raw, "big") == 1:
+                    state["video"] = True
+            pos = body_end
+            if unknown and eid not in masters:
+                break
+        return None
+
+    err = walk(0, size, 0, [4096])
+    if err:
+        return None, None, err
+    if state["doctype"] not in ("webm", "matroska"):
+        return None, None, f"EBML DocType is {state['doctype']!r}, not webm/matroska"
+    if not state["video"]:
+        return None, None, "no video track (TrackType 1)"
+    duration = None
+    if state["duration"] is not None:
+        if state["duration"] <= 0:
+            return None, None, "EBML duration not positive"
+        duration = state["duration"] * state["scale"] / 1e9
+    return state["doctype"], duration, None
+
+
+def _probe_avi(fh, size):
+    """AVI: RIFF/AVI + avih frame count/rate + a vids stream."""
+    fh.seek(0)
+    head = fh.read(12)
+    if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"AVI ":
+        return None, None, "no RIFF/AVI signature"
+    state = {"duration": None, "video": False}
+
+    def walk(start, end, depth):
+        pos = start
+        while pos + 8 <= end:
+            fh.seek(pos)
+            header = fh.read(8)
+            if len(header) < 8:
+                return "truncated RIFF chunk"
+            chunk_id = header[:4]
+            chunk_size = struct.unpack("<I", header[4:8])[0]
+            body = pos + 8
+            body_end = body + chunk_size
+            if body_end > size:
+                return f"RIFF chunk {chunk_id!r} extends past end of file"
+            if chunk_id in (b"LIST", b"RIFF") and depth < 5:
+                err = walk(body + 4, body_end, depth + 1)
+                if err:
+                    return err
+            elif chunk_id == b"avih":
+                fh.seek(body)
+                data = fh.read(min(56, chunk_size))
+                if len(data) < 20:
+                    return "avih too short"
+                usec_per_frame, total_frames = struct.unpack("<II", data[0:4] + data[16:20])
+                if usec_per_frame <= 0 or total_frames <= 0:
+                    return "avih frame rate/count not positive"
+                state["duration"] = usec_per_frame * total_frames / 1e6
+            elif chunk_id == b"strh":
+                fh.seek(body)
+                if fh.read(4) == b"vids":
+                    state["video"] = True
+            pos = body_end + (chunk_size % 2)
+        return None
+
+    err = walk(12, size, 0)
+    if err:
+        return None, None, err
+    if state["duration"] is None:
+        return None, None, "no parseable avih header"
+    if not state["video"]:
+        return None, None, "no vids stream (not a video)"
+    return "avi", state["duration"], None
+
+
+def probe_video(path):
+    """Validate that path is a genuine, readable video container.
+
+    Returns (container, duration_s_or_None, problem_or_None). Signature
+    and header structure are parsed with the standard library only:
+    MP4/MOV (ftyp + moov/mvhd + vide track), WebM/Matroska (EBML
+    DocType + video track), AVI (RIFF + avih + vids stream). The file
+    extension must agree with the container family. This proves the
+    bytes are a parseable video container with a video track — it does
+    not decode frames or verify visual content.
+    """
+    path = Path(path)
+    ext = path.suffix.lower()
+    if ext not in VIDEO_EXTENSIONS:
+        return None, None, (f"clip reference extension {ext or '(none)'!r} is not a "
+                            "video container extension (mp4/mov/m4v/webm/mkv/avi)")
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        return None, None, f"clip unreadable: {exc}"
+    if size < 16:
+        return None, None, "clip file is empty or too small to be a video container"
+    try:
+        with path.open("rb") as fh:
+            magic = fh.read(12)
+            fh.seek(0)
+            if magic[4:8] == b"ftyp":
+                container, duration, problem = _probe_iso(fh, size)
+            elif magic[:4] == b"\x1a\x45\xdf\xa3":
+                container, duration, problem = _probe_ebml(fh, size)
+            elif magic[:4] == b"RIFF":
+                container, duration, problem = _probe_avi(fh, size)
+            else:
+                return None, None, ("clip bytes have no recognised video container "
+                                    "signature (mp4/mov/webm/mkv/avi); a renamed "
+                                    "image/text file is not a clip")
+    except OSError as exc:
+        return None, None, f"clip unreadable: {exc}"
+    if problem:
+        return None, None, f"clip is not a readable video container: {problem}"
+    if container != VIDEO_EXTENSIONS[ext]:
+        return None, None, (f"clip extension {ext!r} does not match its container "
+                            f"({container}); renamed files do not pass")
+    return container, duration, None
+
+
+def probe_image(path):
+    """True if path starts with a recognised still-image signature."""
+    try:
+        with Path(path).open("rb") as fh:
+            magic = fh.read(16)
+    except OSError:
+        return False
+    return (magic.startswith(b"\x89PNG\r\n\x1a\n")
+            or magic.startswith(b"\xff\xd8\xff")
+            or magic.startswith((b"GIF87a", b"GIF89a"))
+            or magic.startswith(b"BM")
+            or (magic[:4] == b"RIFF" and magic[8:12] == b"WEBP")
+            or (magic[4:8] == b"ftyp" and magic[8:12] in
+                (b"avif", b"avis", b"heic", b"heix", b"mif1")))
+
+
+VISUAL_EVIDENCE_TYPES = ("frame", "contact-sheet")
+_LABEL_STOPWORDS = {"the", "a", "an", "at", "of", "on", "in", "to", "pre",
+                    "post", "and", "with", "checked", "sample", "sampled"}
+
+
+def _label_keywords(label):
+    words = re.findall(r"[a-z0-9]+", (label or "").lower())
+    return [w for w in words if len(w) >= 3 and w not in _LABEL_STOPWORDS]
+
+
+def _claim_matches_label(claim, label):
+    claim_words = re.findall(r"[a-z0-9]+", (claim or "").lower())
+    for kw in _label_keywords(label):
+        stem = kw[:4]
+        if any(w.startswith(stem) or kw.startswith(w[:4]) and len(w) >= 4
+               for w in claim_words):
+            return True
+    return False
+
+
+def _location_is_frame_specific(location, time_s):
+    """Sampled-frame evidence must record that frame's time, not a span.
+
+    A broad range/tolerance (t=1.5s ±0.5s) may support a beat claim, but
+    it does not identify which sampled frame was inspected. The recorded
+    centre must be the sampled time (within 0.051s), a range must be
+    narrow (<=0.1s wide) and contain it, or "frame 0" for t=0.
+    """
+    if not _is_str(location) or not location.strip():
+        return False
+    text = location.replace("−", "-")
+    tol = 0.051
+    m = re.search(r"(\d+(?:\.\d+)?)\s*s\s*(?:±|\+/-|\+-)\s*(\d+(?:\.\d+)?)\s*s", text)
+    if m:
+        centre, delta = float(m.group(1)), float(m.group(2))
+        return delta <= 0.051 and abs(centre - time_s) <= tol
+    m = re.search(r"(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*s\b", text)
+    if m:
+        lo, hi = float(m.group(1)), float(m.group(2))
+        return hi - lo <= 0.1 and lo - tol <= time_s <= hi + tol
+    times = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*s\b", text)]
+    if times:
+        return any(abs(t - time_s) <= tol for t in times)
+    return time_s == 0 and bool(re.search(r"\bframe\s*0\b", text, re.IGNORECASE))
+
+
+def _sampling_evidence_problems(data, verify_base=None):
+    """Bind every sampled frame to distinct, frame-specific visual evidence.
+
+    Each frames_checked entry must reference a sufficient evidence item
+    (by evidence_id, resolving unambiguously, or evidence_reference)
+    that is visual (frame/contact-sheet, not a note/log), whose file is
+    a genuine still image when verified against disk, whose recorded
+    location identifies that frame's exact time, and whose claim matches
+    the sample label keywords — or is explicitly bound by matching
+    frame_id. One still cannot represent multiple sampled frames: the
+    same evidence item, reference, or file hash reused across samples
+    withholds, unless it is a contact sheet and every sharing sample
+    documents a distinct frame_id and region.
     """
     problems = []
     sampling = (data.get("inspection") or {}).get("sampling") or {}
@@ -436,13 +796,17 @@ def _sampling_evidence_problems(data):
         for item in _sufficient_items(block):
             by_id.setdefault(item.get("id"), []).append(item)
             by_ref.setdefault(item["reference"].strip(), []).append(item)
+
+    bound = []  # (index, frame, item) successfully resolved
     for i, fr in enumerate(frames):
         if not isinstance(fr, dict):
             continue
         w = f"inspection.sampling.frames_checked[{i}]"
         time_s = fr.get("time_s")
+        label = fr.get("label") or ""
         ev_id = (fr.get("evidence_id") or "").strip()
         ev_ref = (fr.get("evidence_reference") or "").strip()
+        frame_id = (fr.get("frame_id") or "").strip()
         if not ev_id and not ev_ref:
             problems.append(
                 f"{w}: sampled frame at {time_s}s references no evidence item "
@@ -458,22 +822,90 @@ def _sampling_evidence_problems(data):
             problems.append(
                 f"{w}: sampled frame at {time_s}s references unknown or "
                 f"insufficient evidence {named!r}")
-        elif ev_id and len(candidates) > 1 and not ev_ref:
+            continue
+        if ev_id and len(candidates) > 1 and not ev_ref:
             problems.append(
                 f"{w}: evidence_id {ev_id!r} is ambiguous ({len(candidates)} "
                 "sufficient items share it); use unique evidence ids or "
                 "add evidence_reference to disambiguate")
-        elif ev_id and ev_ref and not any(
-                c["reference"].strip() == ev_ref for c in candidates):
+            continue
+
+        def item_problems(item):
+            probs = []
+            if item.get("type", "other") not in VISUAL_EVIDENCE_TYPES:
+                probs.append(
+                    f"evidence {named!r} is type {item.get('type')!r}, not visual "
+                    "frame/contact-sheet evidence (a note cannot be a sampled frame)")
+            if not _location_is_frame_specific(item.get("location"), time_s):
+                probs.append(
+                    f"evidence {named!r} location does not identify the sampled "
+                    f"frame at {time_s}s exactly (broad ranges/tolerances and "
+                    "absurd timestamps do not bind a sampled frame)")
+            item_frame_id = (item.get("frame_id") or "").strip()
+            if frame_id and item_frame_id and frame_id != item_frame_id:
+                probs.append(
+                    f"frame_id {frame_id!r} does not match evidence frame_id "
+                    f"{item_frame_id!r}")
+            elif not (frame_id and frame_id == item_frame_id) \
+                    and not _claim_matches_label(item.get("claim"), label):
+                probs.append(
+                    f"evidence {named!r} claim does not match sampled frame "
+                    f"label {label!r} and no explicit frame_id binding is "
+                    "recorded (unrelated claim at the same timestamp cannot PASS)")
+            if verify_base is not None:
+                target = _resolve_within(Path(verify_base),
+                                         item["reference"].strip())
+                if target is not None and target.is_file() \
+                        and not probe_image(target):
+                    probs.append(
+                        f"evidence {named!r} file {item['reference']!r} is not a "
+                        "genuine still image (no PNG/JPEG/GIF/WebP/BMP/AVIF "
+                        "signature); text renamed as a frame cannot PASS")
+            return probs
+
+        scored = [(item_problems(c), c) for c in candidates]
+        good = [c for probs, c in scored if not probs]
+        if len(good) == 1:
+            bound.append((i, fr, good[0]))
+        elif len(good) > 1:
             problems.append(
-                f"{w}: evidence_id {ev_id!r} does not match "
-                f"evidence_reference {ev_ref!r}")
-        elif not any(_location_covers_time(c.get("location"), time_s)
-                     for c in candidates):
-            problems.append(
-                f"{w}: evidence {named!r} location does not record a "
-                f"timestamp covering {time_s}s (sampling record must match "
-                "evidence location)")
+                f"{w}: evidence reference {named!r} matches {len(good)} sufficient "
+                "items for this frame; bind by unique evidence_id")
+        else:
+            # Report the closest candidate's problems (fewest), prefixed.
+            best = min(scored, key=lambda pair: len(pair[0]))[0]
+            problems.extend(f"{w}: {p}" for p in best)
+
+    # Distinctness: one still, one sampled frame — contact-sheet regions
+    # are the only documented exception.
+    def sharing_ok(group):
+        return all(
+            item.get("type") == "contact-sheet"
+            and (fr.get("frame_id") or "").strip()
+            and (fr.get("region") or "").strip()
+            for _i, fr, item in group) and len(
+            {(fr.get("frame_id") or "").strip() for _i, fr, _it in group}) == len(group) \
+            and len({(fr.get("region") or "").strip()
+                     for _i, fr, _it in group}) == len(group)
+
+    for key_name, key_fn in (
+            ("evidence item", lambda fr, it: it.get("id")),
+            ("evidence reference", lambda fr, it: it["reference"].strip()),
+            ("evidence file hash", lambda fr, it: it.get("sha256"))):
+        groups = {}
+        for entry in bound:
+            _i, fr, item = entry
+            key = key_fn(fr, item)
+            if key:
+                groups.setdefault(key, []).append(entry)
+        for key, group in groups.items():
+            if len(group) > 1 and not sharing_ok(group):
+                times = ", ".join(f"{fr.get('time_s')}s" for _i, fr, _it in group)
+                problems.append(
+                    f"inspection.sampling: same {key_name} {key!r} represents "
+                    f"{len(group)} sampled frames ({times}); each sampled frame "
+                    "needs distinct visual evidence, or a contact sheet with a "
+                    "distinct documented frame_id and region per sample")
     return problems
 
 
@@ -533,14 +965,18 @@ def manifest_body(data, base=None):
             if ref:
                 # Never silently omit a hash: unsealed evidence is recorded
                 # explicitly as null, and missing files are named.
-                evidence[ref] = item.get("sha256")
+                # A missing file's null hash must not be overwritten by
+                # another item/legacy entry naming the same reference.
+                if ref not in evidence or item.get("sha256") is None:
+                    evidence[ref] = item.get("sha256")
                 if base is not None:
                     target = _resolve_within(Path(base), ref)
                     if target is None or not target.is_file():
                         missing_evidence.append(ref)
         legacy = (block.get("evidence") or "").strip()
         if legacy and block.get("evidence_sha256"):
-            evidence[legacy] = block["evidence_sha256"]
+            if legacy not in evidence:
+                evidence[legacy] = block["evidence_sha256"]
             if base is not None:
                 target = _resolve_within(Path(base), legacy)
                 if target is None or not target.is_file():
@@ -653,7 +1089,7 @@ def gate(data, verify_base=None):
             withholds.append("inspection.sampling.scene_boundaries_checked: not checked")
         if not sampling.get("transitions_checked"):
             withholds.append("inspection.sampling.transitions_checked: not checked")
-        withholds.extend(_sampling_evidence_problems(data))
+        withholds.extend(_sampling_evidence_problems(data, verify_base=verify_base))
 
     for r in data.get("references") or []:
         record(f"reference {r['id']!r} fault check", r)
@@ -687,6 +1123,7 @@ def gate(data, verify_base=None):
                 f"artifact {name!r}: required artifact missing from record "
                 "(clip is always mandatory; configure storyboard/prompt/"
                 "reference via required_artifacts)")
+    clip_info = None
     for name, art in artifacts.items():
         ref = (art.get("reference") or "").strip()
         if not ref:
@@ -698,7 +1135,29 @@ def gate(data, verify_base=None):
             withholds.append(f"artifact {name!r}: reference {ref!r} without sha256 "
                              "(unsealed artifact cannot PASS; freeze seals it)")
         else:
+            before = len(failures)
             verify_file(f"artifact {name!r}", ref, art["sha256"])
+            if name == "clip" and len(failures) == before:
+                # The clip must be a genuine readable video container,
+                # not a renamed image/text file with a matching hash.
+                target = _resolve_within(Path(verify_base), ref)
+                container, duration, problem = probe_video(target)
+                if problem:
+                    failures.append(f"artifact 'clip': {problem}")
+                else:
+                    clip_info = {"container": container, "duration_s": duration}
+                    if duration is not None:
+                        for fr in (sampling or {}).get("frames_checked") or []:
+                            t = fr.get("time_s")
+                            if isinstance(t, (int, float)) and t > duration + 0.051:
+                                withholds.append(
+                                    f"inspection.sampling: sampled frame at {t}s is "
+                                    f"beyond clip duration {duration:.3f}s")
+                        for b in beats:
+                            if b.get("time_s", 0) > duration + 0.051:
+                                withholds.append(
+                                    f"beat {b['label']!r} at {b['time_s']}s is beyond "
+                                    f"clip duration {duration:.3f}s")
 
     # Freeze / manifest integrity
     freeze = data.get("freeze")
@@ -735,7 +1194,7 @@ def gate(data, verify_base=None):
     failures = list(dict.fromkeys(failures))
     withholds = list(dict.fromkeys(withholds))
     return {"verdict": verdict, "failures": failures, "withholds": withholds,
-            "version": VERSION,
+            "version": VERSION, "clip": clip_info,
             "manifest_sha256": (freeze or {}).get("manifest_sha256")}
 
 
@@ -779,10 +1238,12 @@ def render_report(data, result):
                   "and no unresolved contradiction is recorded.",
                   "",
                   "**Sampling honesty:** this PASS covers the sampled frames/timestamps "
-                  "listed below, each bound to a sufficient evidence item at a matching "
-                  "recorded location. It is not a guarantee that every frame of the whole "
-                  "clip is correct. Evidence exists != evidence supports != verified; "
-                  "sufficiency judgements are recorded per claim.",
+                  "listed below, each bound to distinct visual evidence whose claim or "
+                  "frame_id matches that sample. It is not a guarantee that every frame "
+                  "of the whole clip is correct, and CanonGate does not decode the clip "
+                  "or verify that evidence stills were extracted from it. Evidence "
+                  "exists != evidence supports != verified; sufficiency judgements "
+                  "are recorded per claim.",
                   "",
                   "**Hash integrity != reviewer authenticity:** SHA-256 seals prove the "
                   "evidence/artifact bytes are unchanged since sealing. They do not prove "
@@ -845,8 +1306,13 @@ def render_report(data, result):
     if frames:
         for fr in frames:
             bound = fr.get("evidence_id") or fr.get("evidence_reference") or "UNBOUND"
+            extra = ""
+            if fr.get("frame_id"):
+                extra += f" frame_id: {fr['frame_id']}"
+            if fr.get("region"):
+                extra += f" region: {fr['region']}"
             lines.append(f"  - {fr.get('time_s')}s {fr.get('label', '')} "
-                         f"[evidence: {bound}]".rstrip())
+                         f"[evidence: {bound}{extra}]".rstrip())
     else:
         lines.append("  - (none recorded)")
     lines += ["", "Sampled frames passed is the claim; the whole clip is not thereby guaranteed.", "",
@@ -867,9 +1333,15 @@ def render_report(data, result):
     for name in sorted(set(artifacts) | required_names):
         art = artifacts.get(name) or {}
         ref = (art.get("reference") or "").strip()
-        lines.append(f"- `{name}` {'required' if name in required_names else 'optional'}: "
-                     + (f"`{ref}` sha256: {art.get('sha256') or 'UNSEALED'}"
-                        if ref else "MISSING from record"))
+        line = (f"- `{name}` {'required' if name in required_names else 'optional'}: "
+                + (f"`{ref}` sha256: {art.get('sha256') or 'UNSEALED'}"
+                   if ref else "MISSING from record"))
+        if name == "clip" and result.get("clip"):
+            dur = result["clip"].get("duration_s")
+            line += (f" container: {result['clip']['container']}"
+                     + (f", duration: {dur:.3f}s" if dur is not None else "")
+                     + " (signature/header parsed; frames not decoded)")
+        lines.append(line)
     lines += ["", "## Failure patterns checked", ""]
     patterns = data.get("failure_patterns_checked") or []
     lines += [f"- `{p}`" for p in patterns] or ["- (none recorded)"]
@@ -1052,6 +1524,11 @@ def cmd_freeze(args):
             else:
                 art["sha256"] = None
     for _where, block in _all_blocks(data):
+        legacy = (block.get("evidence") or "").strip()
+        if legacy:
+            target = _resolve_within(base, legacy)
+            if target is None or not target.is_file():
+                block["evidence_sha256"] = None
         for item in block.get("evidence_items") or []:
             ref = (item.get("reference") or "").strip()
             if ref:

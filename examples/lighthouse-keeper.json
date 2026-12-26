@@ -15,7 +15,8 @@
           "sufficiency": "sufficient",
           "sha256": "cb3781fa79ca9caec8f27ae263f67e69174e56b90adc95ba204c5eda79c96610"
         }
-      ]
+      ],
+      "evidence_sha256": "cb3781fa79ca9caec8f27ae263f67e69174e56b90adc95ba204c5eda79c96610"
     },
     "contradictions": []
   },
@@ -31,58 +32,124 @@
   "inspection": {
     "beats": [
       {
-        "evidence": "frames/frame-0100.png, frames/frame-0150.png, frames/frame-0200.png",
+        "evidence": "frames/frame-0150.png",
         "label": "door closes",
         "note": "Half-second frames either side of the close",
         "status": "pass",
         "time_s": 1.5,
         "evidence_items": [
           {
-            "id": "ev-beat-door-closes",
+            "id": "ev-pre-door",
             "reference": "frames/frame-0100.png",
             "type": "frame",
-            "claim": "Beat 'door closes' occurs as settled",
-            "location": "t=1.5s \u00b10.5s",
+            "claim": "Pre-door frame: keeper approaching the door",
+            "location": "t=1.0s",
+            "frame_id": "f-0100",
             "sufficiency": "sufficient",
-            "sha256": "4fa68269fc442896d6624289b50eb46deec9928e067a03832ed4afee8c8ce01b"
+            "sha256": "8fd7428e9752f203827a69e3a60cd75fc52bcc07f81bbadaab3ed69c2558fe0d"
+          },
+          {
+            "id": "ev-door-closes",
+            "reference": "frames/frame-0150.png",
+            "type": "frame",
+            "claim": "Door closes behind the keeper",
+            "location": "t=1.5s",
+            "frame_id": "f-0150",
+            "sufficiency": "sufficient",
+            "sha256": "e20c2a781725aca36c996b77a604f314bfd7066c57c993d2fb434e8ec366b37a"
+          },
+          {
+            "id": "ev-post-door",
+            "reference": "frames/frame-0200.png",
+            "type": "frame",
+            "claim": "Post-door frame: door shut, keeper inside",
+            "location": "t=2.0s",
+            "frame_id": "f-0200",
+            "sufficiency": "sufficient",
+            "sha256": "47ce7cb1df44f110a3bd27917b251b2938ceaa8699a2b839f3c7cf414fb08b4a"
           }
-        ]
+        ],
+        "evidence_sha256": "e20c2a781725aca36c996b77a604f314bfd7066c57c993d2fb434e8ec366b37a"
       },
       {
-        "evidence": "frames/frame-0400.png, frames/frame-0450.png, frames/frame-0500.png",
+        "evidence": "frames/frame-0450.png",
         "label": "stair turn",
         "note": "No direction reversal, coat unchanged",
         "status": "pass",
         "time_s": 4.5,
         "evidence_items": [
           {
-            "id": "ev-beat-stair-turn",
+            "id": "ev-pre-turn",
             "reference": "frames/frame-0400.png",
             "type": "frame",
-            "claim": "Beat 'stair turn' occurs as settled",
-            "location": "t=4.5s \u00b10.5s",
+            "claim": "Pre-turn frame: keeper below the stair turn",
+            "location": "t=4.0s",
+            "frame_id": "f-0400",
             "sufficiency": "sufficient",
-            "sha256": "acbb5078c5633816728cc4960f73e4dcaca5780c1a97a9bb047e650a42537efc"
+            "sha256": "710065645e2a5279f7b0d2eabb9815fee7a4bb499a7a004eb46e2f5acd7aede3"
+          },
+          {
+            "id": "ev-stair-turn",
+            "reference": "frames/frame-0450.png",
+            "type": "frame",
+            "claim": "Stair turn: keeper turning clockwise on the stair",
+            "location": "t=4.5s",
+            "frame_id": "f-0450",
+            "sufficiency": "sufficient",
+            "sha256": "0682c633a2fcf0c8f3cf4b045fb5c0b3adc8bf9cc3b488226deccd2efbe49e68"
+          },
+          {
+            "id": "ev-post-turn",
+            "reference": "frames/frame-0500.png",
+            "type": "frame",
+            "claim": "Post-turn frame: keeper above the turn, still climbing",
+            "location": "t=5.0s",
+            "frame_id": "f-0500",
+            "sufficiency": "sufficient",
+            "sha256": "b8d39792ef0de629c2027232def538fa7b01d0b71c352dd27085f674726bf463"
           }
-        ]
+        ],
+        "evidence_sha256": "0682c633a2fcf0c8f3cf4b045fb5c0b3adc8bf9cc3b488226deccd2efbe49e68"
       },
       {
-        "evidence": "frames/frame-0750.png, frames/frame-0800.png, frames/frame-0850.png",
+        "evidence": "frames/frame-0800.png",
         "label": "match strike",
         "note": "Light appears only after the strike",
         "status": "pass",
         "time_s": 8.0,
         "evidence_items": [
           {
-            "id": "ev-beat-match-strike",
+            "id": "ev-pre-match",
             "reference": "frames/frame-0750.png",
             "type": "frame",
-            "claim": "Beat 'match strike' occurs as settled",
-            "location": "t=8.0s \u00b10.5s",
+            "claim": "Pre-match frame: lamp room still dark",
+            "location": "t=7.5s",
+            "frame_id": "f-0750",
             "sufficiency": "sufficient",
-            "sha256": "c9e958f7447847297c4ee001fd4a5602976693fca3fe342933141c080c11e0cc"
+            "sha256": "7c96bb134e729788110f7f8bdf926a2bee3111e85ac17b8886ee6bc49931e274"
+          },
+          {
+            "id": "ev-match-strike",
+            "reference": "frames/frame-0800.png",
+            "type": "frame",
+            "claim": "Match strike at the lamp",
+            "location": "t=8.0s",
+            "frame_id": "f-0800",
+            "sufficiency": "sufficient",
+            "sha256": "5802556ce9df0cb13f55f5655f19109b91394735bd07b46c4230b4ac5dfd82b9"
+          },
+          {
+            "id": "ev-lamp-lit",
+            "reference": "frames/frame-0850.png",
+            "type": "frame",
+            "claim": "Lamp lit, warm light from the lamp only",
+            "location": "t=8.5s",
+            "frame_id": "f-0850",
+            "sufficiency": "sufficient",
+            "sha256": "4fef5ac5b93ff5b9f31e21c30b09859f181f29d04264309ab7c0dcf8f1eaa323"
           }
-        ]
+        ],
+        "evidence_sha256": "5802556ce9df0cb13f55f5655f19109b91394735bd07b46c4230b4ac5dfd82b9"
       }
     ],
     "frame_zero": {
@@ -94,12 +161,14 @@
           "id": "ev-frame-zero",
           "reference": "frames/frame-0000.png",
           "type": "frame",
-          "claim": "Frame zero staging correct",
-          "location": "t=0.0s frame 0",
+          "claim": "Frame zero staging correct: door left, keeper entering",
+          "location": "t=0.0s",
+          "frame_id": "f-0000",
           "sufficiency": "sufficient",
-          "sha256": "360362fb993d140429104e8b2cc3caa956140384e46a571b4c256d83c7a31e24"
+          "sha256": "0587ace80ddce5462b679b0cdd656eac19a400e07c59b4b116843e9385cf3b23"
         }
-      ]
+      ],
+      "evidence_sha256": "0587ace80ddce5462b679b0cdd656eac19a400e07c59b4b116843e9385cf3b23"
     },
     "full_view": {
       "evidence": "contact-sheet.png",
@@ -109,22 +178,24 @@
         {
           "id": "ev-full-view",
           "reference": "contact-sheet.png",
-          "type": "frame",
+          "type": "contact-sheet",
           "claim": "Whole clip inspected before detail",
           "location": "full 10s clip",
           "sufficiency": "sufficient",
-          "sha256": "ec4b8df8d9e4cd73336d4d294a30784e29ef9af8441b57b3c37d85b8acecb75c"
+          "sha256": "6e4325d3843ac4a68d4fb128a02d9a243ed9801110c558a24f0127b5bfddd956"
         },
         {
           "id": "ev-final-frame",
-          "reference": "contact-sheet.png",
+          "reference": "frames/frame-1000.png",
           "type": "frame",
           "claim": "Final frame inspected: lamp lit, keeper at lamp",
-          "location": "t=10.0s final frame",
+          "location": "t=10.0s",
           "sufficiency": "sufficient",
-          "sha256": "ec4b8df8d9e4cd73336d4d294a30784e29ef9af8441b57b3c37d85b8acecb75c"
+          "sha256": "94a5a7777c60fb39510d30b6388fe4ab4eaf8caa087cd700b0526018fb779f5b",
+          "frame_id": "f-1000"
         }
-      ]
+      ],
+      "evidence_sha256": "6e4325d3843ac4a68d4fb128a02d9a243ed9801110c558a24f0127b5bfddd956"
     },
     "sampling": {
       "strategy": "frame zero, full view, half-second frames around each critical beat, scene boundaries and transitions",
@@ -132,57 +203,68 @@
         {
           "time_s": 0.0,
           "label": "frame zero",
-          "evidence_id": "ev-frame-zero"
+          "evidence_id": "ev-frame-zero",
+          "frame_id": "f-0000"
         },
         {
           "time_s": 1.0,
           "label": "pre-door",
-          "evidence_id": "ev-beat-door-closes"
+          "evidence_id": "ev-pre-door",
+          "frame_id": "f-0100"
         },
         {
           "time_s": 1.5,
           "label": "door closes",
-          "evidence_id": "ev-beat-door-closes"
+          "evidence_id": "ev-door-closes",
+          "frame_id": "f-0150"
         },
         {
           "time_s": 2.0,
           "label": "post-door",
-          "evidence_id": "ev-beat-door-closes"
+          "evidence_id": "ev-post-door",
+          "frame_id": "f-0200"
         },
         {
           "time_s": 4.0,
           "label": "pre-turn",
-          "evidence_id": "ev-beat-stair-turn"
+          "evidence_id": "ev-pre-turn",
+          "frame_id": "f-0400"
         },
         {
           "time_s": 4.5,
           "label": "stair turn",
-          "evidence_id": "ev-beat-stair-turn"
+          "evidence_id": "ev-stair-turn",
+          "frame_id": "f-0450"
         },
         {
           "time_s": 5.0,
           "label": "post-turn",
-          "evidence_id": "ev-beat-stair-turn"
+          "evidence_id": "ev-post-turn",
+          "frame_id": "f-0500"
         },
         {
           "time_s": 7.5,
           "label": "pre-match",
-          "evidence_id": "ev-beat-match-strike"
+          "evidence_id": "ev-pre-match",
+          "frame_id": "f-0750"
         },
         {
           "time_s": 8.0,
           "label": "match strike",
-          "evidence_id": "ev-beat-match-strike"
+          "evidence_id": "ev-match-strike",
+          "frame_id": "f-0800"
         },
         {
           "time_s": 8.5,
           "label": "lamp lit",
-          "evidence_id": "ev-beat-match-strike"
+          "evidence_id": "ev-lamp-lit",
+          "frame_id": "f-0850"
         },
         {
           "time_s": 10.0,
           "label": "final frame",
-          "evidence_id": "ev-final-frame"
+          "evidence_id": "ev-final-frame",
+          "frame_id": "f-1000"
         }
       ],
       "scene_boundaries_checked": true,
@@ -204,9 +286,10 @@
           "claim": "Reference character-sheet-v2 carries no fault",
           "location": "Inspected before generation: coat, beard, no hat \u2014 no carried fault",
           "sufficiency": "sufficient",
-          "sha256": "5266ede7a24ec09b441c1d924678ab8ee416f7d866e048c38be7e7b8ea463b20"
+          "sha256": "ffd9786643b39ef06dad6dccb89b9209759a91498ac2f6a5fcebef83d18e047b"
         }
-      ]
+      ],
+      "evidence_sha256": "ffd9786643b39ef06dad6dccb89b9209759a91498ac2f6a5fcebef83d18e047b"
     },
     {
       "evidence": "refs/storyboard-panel-4.png",
@@ -221,9 +304,10 @@
           "claim": "Reference storyboard-panel-4 carries no fault",
           "location": "Door left, stair clockwise \u2014 matches settled staging",
           "sufficiency": "sufficient",
-          "sha256": "c62e534fddbcdd354cdb1aeeb3eb27a1baa8f4714d3ea8d7ddbadb55c9a0258f"
+          "sha256": "70f73b350512575bccc8042f4970a5c1929f9c9944d569c62a69da5b92731874"
         }
-      ]
+      ],
+      "evidence_sha256": "70f73b350512575bccc8042f4970a5c1929f9c9944d569c62a69da5b92731874"
     }
   ],
   "scene": {
@@ -260,7 +344,7 @@
           "claim": "Keeper wears the yellow oilskin coat, grey beard, no hat",
           "location": "Checked full view, then face detail at 5.0s",
           "sufficiency": "sufficient",
-          "sha256": "360362fb993d140429104e8b2cc3caa956140384e46a571b4c256d83c7a31e24"
+          "sha256": "0587ace80ddce5462b679b0cdd656eac19a400e07c59b4b116843e9385cf3b23"
         }
       ]
     },
@@ -284,7 +368,7 @@
           "claim": "Keeper enters through the tower door at frame left, door closes behind him",
           "location": "Door visible and shut by 1.5s",
           "sufficiency": "sufficient",
-          "sha256": "360362fb993d140429104e8b2cc3caa956140384e46a571b4c256d83c7a31e24"
+          "sha256": "0587ace80ddce5462b679b0cdd656eac19a400e07c59b4b116843e9385cf3b23"
         }
       ]
     },
@@ -308,7 +392,7 @@
           "claim": "Spiral stair ascends clockwise, keeper climbs without reversing",
           "location": "Half-second frames around the turn at 4.5s checked",
           "sufficiency": "sufficient",
-          "sha256": "115b269ef700449a980f1b8aef965b645f15dd9744c6a45552bbfebadae2022d"
+          "sha256": "ab70459fe4721e3d2f93e612b411440ec76e218ccc14a0d2734358e0f18c5fd9"
         }
       ]
     },
@@ -332,7 +416,7 @@
           "claim": "Lamp room dark until the match strike at ~8s, then warm light only from the lamp",
           "location": "No glow before 8.0s; no second light source after",
           "sufficiency": "sufficient",
-          "sha256": "c9e958f7447847297c4ee001fd4a5602976693fca3fe342933141c080c11e0cc"
+          "sha256": "7c96bb134e729788110f7f8bdf926a2bee3111e85ac17b8886ee6bc49931e274"
         }
       ]
     },
@@ -352,13 +436,14 @@
         {
           "id": "ev-no-exterior-cutaway",
           "reference": "contact-sheet.png",
-          "type": "frame",
+          "type": "contact-sheet",
           "claim": "Single interior shot for the whole clip, no cut to the sea or tower exterior",
           "location": "Full clip watched end to end",
           "sufficiency": "sufficient",
-          "sha256": "ec4b8df8d9e4cd73336d4d294a30784e29ef9af8441b57b3c37d85b8acecb75c"
+          "sha256": "6e4325d3843ac4a68d4fb128a02d9a243ed9801110c558a24f0127b5bfddd956"
         }
-      ]
+      ],
+      "evidence_sha256": "6e4325d3843ac4a68d4fb128a02d9a243ed9801110c558a24f0127b5bfddd956"
     }
   ],
   "requirements": [
@@ -395,12 +480,12 @@
     },
     "storyboard": {
       "reference": "refs/storyboard-panel-4.png",
-      "sha256": "c62e534fddbcdd354cdb1aeeb3eb27a1baa8f4714d3ea8d7ddbadb55c9a0258f",
+      "sha256": "70f73b350512575bccc8042f4970a5c1929f9c9944d569c62a69da5b92731874",
       "required": true
     },
     "clip": {
       "reference": "clips/lighthouse-keeper-take1.mp4",
-      "sha256": "4302652f9a4ac0c071332cda19762543ab20222d334674607729b91bcf5dded7",
+      "sha256": "47e66c2ea45371adcd641f5ee42649ca386ae2909a95415f65dc670fefb1a941",
       "required": true
     }
   },
