@@ -146,9 +146,9 @@ Rules enforced by `canongate.py validate`:
 
 | Verdict | Meaning |
 |---|---|
-| `PASS` | Strictly: every settled element, full view, frame zero, every critical beat, every reference fault-check and the three-way consistency check passed with evidence **judged sufficient for its exact claim at a recorded location**; every mandatory requirement is mapped; the sampling record lists actual frames/timestamps, strategy, scene boundaries and transitions; no unresolved contradiction; at least one failure pattern checked; **the clip artifact is present in the record** (always mandatory; storyboard/prompt/reference when configured required) and **every sufficient evidence file and named artifact exists on disk and matches its recorded SHA-256 seal** (verified by default, no flag); **every sampled frame references distinct visual evidence (frame/contact-sheet still image) whose recorded location identifies that frame's exact time and whose claim matches the sample label or is bound by matching `frame_id`**; **the clip is a genuine readable video container** (signature/header parsed, video track, extension agreeing, times within duration); and, if frozen, checklist/evidence/artifact hashes still match the manifest and the freeze was complete. PASS is never issued from the record alone. PASS covers the sampled frames — it is not a whole-clip guarantee. |
+| `PASS` | Strictly: every settled element, full view, frame zero, every critical beat, every reference fault-check and the three-way consistency check passed with evidence **judged sufficient for its exact claim at a recorded location**; every mandatory requirement is mapped; the sampling record lists actual frames/timestamps, strategy, scene boundaries and transitions; no unresolved contradiction; at least one failure pattern checked; **the clip artifact is present in the record** (always mandatory, with storyboard/prompt; reference when configured required) and **every sufficient evidence file and named artifact exists on disk and matches its recorded SHA-256 seal** (verified by default, no flag); **every sampled frame references distinct visual evidence (frame/contact-sheet still image) whose recorded location identifies that frame's exact time and whose claim matches the sample label or is bound by matching `frame_id`**; **the clip is a genuine readable video container** (signature/header parsed, video track, extension agreeing, times within duration); and, if frozen, checklist/evidence/artifact hashes still match the manifest and the freeze was complete. PASS is never issued from the record alone. PASS covers the sampled frames — it is not a whole-clip guarantee. |
 | `FAIL` | Something settled is broken or approval is invalid: a failed element, beat, reference or consistency check; an unresolved contradiction; sufficient evidence or artifact file missing, or hash-mismatched against its seal; clip not a genuine readable video container (renamed image/text, empty, truncated, no video track, extension/container mismatch); evidence/artifact/checklist changed after freeze; an incomplete freeze with missing files; a tampered manifest; evidence escaping the project. Regenerate, repair, or re-freeze; do not present with faults listed. |
-| `WITHHOLD` | Not proven: something is unverified, evidence-free, evidence-insufficient, evidence-unsealed (no SHA-256 recorded), blank-location evidence, unmapped, unsampled, sampling-unbound (sampled frame with no/unknown/insufficient/non-visual evidence, non-image evidence file, broad-range/absurd location, unrelated claim without frame_id binding, one still representing multiple frames, or a time beyond clip duration), or missing (including frame zero itself, the beat list, the sampling record, the pattern check, or a required artifact — the clip always, storyboard/prompt/reference when configured). Withholding is honest; passing on hope is not. WITHHOLD cannot be manually overridden to PASS: `mark --status pass` without sufficient, located evidence is a rejected transition and writes nothing. |
+| `WITHHOLD` | Not proven: something is unverified, evidence-free, evidence-insufficient, evidence-unsealed (no SHA-256 recorded), blank-location evidence, unmapped, unsampled, sampling-unbound (sampled frame with no/unknown/insufficient/non-visual evidence, non-image evidence file, broad-range/absurd location, unrelated claim without frame_id binding, one still representing multiple frames, or a time beyond clip duration), or missing (including frame zero itself, the beat list, the sampling record, the pattern check, or a required artifact — the clip/storyboard/prompt always, reference when configured). Withholding is honest; passing on hope is not. WITHHOLD cannot be manually overridden to PASS: `mark --status pass` without sufficient, located evidence is a rejected transition and writes nothing. |
 
 An empty settled-element list withholds: nothing was settled, so nothing
 can pass.
@@ -184,14 +184,14 @@ present and sealed. (Hash-locking added after independent review,
 2026-12-25; default verification after GPT code audit the same day —
 see `docs/reviews/`.)
 
-### Required artifacts: clip mandatory, others configurable
+### Required artifacts: clip/storyboard/prompt mandatory
 
 A PASS about a clip that is not in the record is meaningless.
 `artifacts: {}` withholds, and `"clip"` cannot be configured away:
 it is required whether or not it appears in `required_artifacts`.
-Storyboard, prompt and reference artifacts (or any other named
-artifact) become required when listed in `required_artifacts` or
-marked `"required": true`. A required artifact absent from the
+Storyboard and prompt are likewise always required; reference
+(or any other named artifact) becomes required when listed in
+`required_artifacts` or marked `"required": true`. A required artifact absent from the
 record (or with a blank reference) withholds; a named artifact whose
 file is missing or hash-mismatched fails; an unsealed named artifact
 withholds. Optional artifacts with no reference are not part of the
@@ -224,9 +224,13 @@ remains reviewer record and trust.
 
 Hash-binding a renamed PNG proved nothing about a clip. Since 0.2.3
 the clip artifact's bytes are parsed (standard library only):
-MP4/MOV (`ftyp` first, `moov`/`mvhd` duration, a `vide` handler
-track), WebM/Matroska (EBML DocType, video TrackType, duration where
-recorded), AVI (RIFF/AVI, `avih` rate/count, a `vids` stream).
+MP4/MOV (`ftyp`, `moov`/`mvhd`, video track with `stsd` codec/
+dimensions, `stts`/`stsz`/`stco` sample table whose offsets and
+declared bytes land inside a non-empty `mdat`), WebM/Matroska
+(EBML DocType, video track with CodecID/dimensions, positive
+duration, Cluster media blocks), AVI (RIFF/AVI, `avih`, `vids`
+stream with `strf` dimensions, `movi` frame chunks). A fake header
+with no media data FAILs.
 Empty, truncated, signature-less, track-less, or
 extension/container-mismatched clips FAIL. Where duration is
 parseable, sampled-frame and beat times beyond it withhold. This
@@ -251,7 +255,10 @@ explicitly so a hash is never mistaken for a signature.
 CanonGate version, schema, scene id, the checklist SHA-256 (canonical
 JSON excluding the freeze block), evidence hashes, artifact
 references+hashes (prompt, storyboard, clip, …), and its own
-`manifest_sha256` digest, which the report names. After freezing:
+`manifest_sha256` digest, which the report names. Freeze fields are
+exact (unknown/missing fields invalid) and every field is recomputed
+from the checklist and disk at check time — editing a freeze field
+and recomputing its digest still FAILs. After freezing:
 a changed checklist fails (approval does not transfer to a changed
 prompt or record), changed evidence/artifact files fail in verify
 mode, and a tampered manifest digest fails. `mark` after freeze

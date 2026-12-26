@@ -36,7 +36,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 SCHEMA_VERSION = "0.2"
 STATUSES = ("pass", "fail", "unverified")
 SUFFICIENCY = ("sufficient", "insufficient", "unjudged")
@@ -104,11 +104,11 @@ def blank_checklist(scene_id="scene-001", title=""):
         # The clip artifact is always mandatory for PASS (see gate());
         # storyboard/prompt/reference artifacts are configurable via
         # required_artifacts and/or per-artifact "required": true.
-        "required_artifacts": ["clip"],
+        "required_artifacts": ["clip", "storyboard", "prompt"],
         "artifacts": {
             "clip": {"reference": "", "required": True},
-            "storyboard": {"reference": "", "required": False},
-            "prompt": {"reference": "", "required": False},
+            "storyboard": {"reference": "", "required": True},
+            "prompt": {"reference": "", "required": True},
             "reference": {"reference": "", "required": False},
         },
         "failure_patterns_checked": [],
@@ -215,6 +215,8 @@ def validate(data):
             errors.append(f"{w}.description: required non-empty string")
         if "mandatory" in r and not isinstance(r["mandatory"], bool):
             errors.append(f"{w}.mandatory: must be a boolean")
+        if "source" in r and not _is_str(r["source"]):
+            errors.append(f"{w}.source: must be a string")
 
     elements = data.get("settled_elements")
     if not isinstance(elements, list):
@@ -347,8 +349,37 @@ def validate(data):
     if freeze is not None:
         if not isinstance(freeze, dict):
             errors.append("freeze: must be an object")
-        elif not _is_hash(freeze.get("manifest_sha256")):
-            errors.append("freeze.manifest_sha256: must be 64 lowercase hex chars")
+        else:
+            expected = {"canongate_version", "schema", "scene_id",
+                        "checklist_sha256", "required_artifacts",
+                        "evidence_sha256", "artifacts", "missing_evidence",
+                        "missing_artifacts", "manifest_sha256"}
+            if set(freeze) != expected:
+                errors.append(f"freeze: fields must be exactly {sorted(expected)}")
+            for f in ("canongate_version", "schema", "scene_id"):
+                if not _is_str(freeze.get(f)):
+                    errors.append(f"freeze.{f}: must be a string")
+            for f in ("checklist_sha256", "manifest_sha256"):
+                if not _is_hash(freeze.get(f)):
+                    errors.append(f"freeze.{f}: must be 64 lowercase hex chars")
+            for f in ("required_artifacts", "missing_evidence", "missing_artifacts"):
+                if not isinstance(freeze.get(f), list) or not all(
+                        _is_str(x) for x in freeze.get(f) or []):
+                    errors.append(f"freeze.{f}: must be a list of strings")
+            ev = freeze.get("evidence_sha256")
+            if not isinstance(ev, dict) or not all(
+                    _is_str(k) and (v is None or _is_hash(v)) for k, v in ev.items()):
+                errors.append("freeze.evidence_sha256: must map references to sha256 or null")
+            arts = freeze.get("artifacts")
+            if not isinstance(arts, dict):
+                errors.append("freeze.artifacts: must be an object")
+            else:
+                for name, art in arts.items():
+                    if not isinstance(art, dict) or set(art) != {"reference", "sha256"}:
+                        errors.append(f"freeze.artifacts.{name}: fields must be reference+sha256")
+                    elif not _is_str(art["reference"]) or not (
+                            art["sha256"] is None or _is_hash(art["sha256"])):
+                        errors.append(f"freeze.artifacts.{name}: bad reference/sha256 type")
 
     patterns = data.get("failure_patterns_checked", [])
     if not isinstance(patterns, list) or not all(_is_str(p) for p in patterns):
@@ -381,7 +412,7 @@ def required_artifact_names(data):
     required when named in required_artifacts or marked
     "required": true on the artifact entry.
     """
-    names = {"clip"}
+    names = {"clip", "storyboard", "prompt"}
     for name in data.get("required_artifacts") or []:
         if _is_str(name) and name.strip():
             names.add(name.strip())
@@ -428,13 +459,20 @@ VIDEO_EXTENSIONS = {
 
 
 def _probe_iso(fh, size):
-    """MP4/MOV: ftyp + moov/mvhd duration + a vide handler track."""
+    """MP4/MOV: ftyp + moov + video sample table pointing into mdat.
+
+    A fake header (ftyp/mvhd/hdlr only) fails: the video track must
+    carry stsd (codec + dimensions), stts, stsz and stco/co64 whose
+    sample offsets/sizes land inside a non-empty mdat payload.
+    """
     duration = None
-    has_video = False
     brand = None
+    mdats = []          # (payload_start, payload_end)
+    tracks = []         # per-trak dicts
+    current = [None]
 
     def boxes(start, end, depth):
-        nonlocal duration, has_video, brand
+        nonlocal duration, brand
         pos = start
         while pos + 8 <= end:
             fh.seek(pos)
@@ -452,26 +490,35 @@ def _probe_iso(fh, size):
                 box_size = end - pos
             if box_size < header_len or pos + box_size > end:
                 return f"box {box_type!r} size out of bounds"
-            body = pos + header_len
-            body_end = pos + box_size
+            body, body_end = pos + header_len, pos + box_size
             if depth == 0 and pos == 0 and box_type != b"ftyp":
                 return "first box is not ftyp"
             if box_type == b"ftyp":
-                fh.seek(body)
-                brand = fh.read(4)
+                fh.seek(body); brand = fh.read(4)
                 if len(brand) < 4 or not all(32 <= c < 127 for c in brand):
                     return "ftyp major brand unreadable"
-            elif box_type in (b"moov", b"trak", b"mdia") and depth < 4:
+            elif box_type == b"mdat":
+                if body_end - body <= 0:
+                    return "mdat payload empty (fake header, no media data)"
+                mdats.append((body, body_end))
+            elif box_type == b"trak" and depth < 4:
+                track = {"video": False, "codec": None, "width": 0, "height": 0,
+                         "stts_samples": 0, "sizes": [], "offsets": []}
+                tracks.append(track)
+                outer, current[0] = current[0], track
+                err = boxes(body, body_end, depth + 1)
+                current[0] = outer
+                if err:
+                    return err
+            elif box_type in (b"moov", b"mdia", b"minf", b"stbl") and depth < 6:
                 err = boxes(body, body_end, depth + 1)
                 if err:
                     return err
             elif box_type == b"mvhd":
-                fh.seek(body)
-                data = fh.read(min(32, body_end - body))
+                fh.seek(body); data = fh.read(min(32, body_end - body))
                 if len(data) < 20:
                     return "mvhd too short"
-                version = data[0]
-                if version == 1:
+                if data[0] == 1:
                     if len(data) < 32:
                         return "mvhd v1 too short"
                     timescale, dur = struct.unpack(">IQ", data[20:32])
@@ -480,11 +527,65 @@ def _probe_iso(fh, size):
                 if timescale <= 0 or dur <= 0:
                     return "mvhd timescale/duration not positive"
                 duration = dur / timescale
-            elif box_type == b"hdlr":
-                fh.seek(body)
-                data = fh.read(min(12, body_end - body))
+            elif current[0] is not None and box_type == b"hdlr":
+                fh.seek(body); data = fh.read(min(12, body_end - body))
                 if len(data) >= 12 and data[8:12] == b"vide":
-                    has_video = True
+                    current[0]["video"] = True
+            elif current[0] is not None and box_type == b"stsd":
+                fh.seek(body); data = fh.read(min(64, body_end - body))
+                # version/flags(4) entry_count(4) entry size(4) format(4)
+                # reserved(6) dataref(2) predef/reserved(16) width(2) height(2)
+                if len(data) < 40:
+                    return "stsd too short"
+                count = struct.unpack(">I", data[4:8])[0]
+                entry_size = struct.unpack(">I", data[8:12])[0]
+                if count < 1 or entry_size < 32 or 8 + entry_size > body_end - body:
+                    return "stsd has no valid sample entry"
+                codec = data[12:16]
+                if not all(32 <= c < 127 for c in codec):
+                    return "stsd codec format unreadable"
+                width, height = struct.unpack(">HH", data[40:44]) if len(data) >= 44 else (0, 0)
+                current[0].update(codec=codec, width=width, height=height)
+            elif current[0] is not None and box_type == b"stts":
+                fh.seek(body); data = fh.read(body_end - body)
+                if len(data) < 8:
+                    return "stts too short"
+                count = struct.unpack(">I", data[4:8])[0]
+                if len(data) < 8 + 8 * count:
+                    return "stts entries truncated"
+                total = 0
+                for i in range(count):
+                    n, delta = struct.unpack(">II", data[8+8*i:16+8*i])
+                    if n <= 0 or delta <= 0:
+                        return "stts sample count/delta not positive"
+                    total += n
+                current[0]["stts_samples"] = total
+            elif current[0] is not None and box_type == b"stsz":
+                fh.seek(body); data = fh.read(body_end - body)
+                if len(data) < 12:
+                    return "stsz too short"
+                sample_size, count = struct.unpack(">II", data[4:12])
+                if count <= 0:
+                    return "stsz sample count not positive"
+                if sample_size:
+                    sizes = [sample_size] * count
+                else:
+                    if len(data) < 12 + 4 * count:
+                        return "stsz entries truncated"
+                    sizes = list(struct.unpack(f">{count}I", data[12:12+4*count]))
+                if any(z <= 0 for z in sizes):
+                    return "stsz contains a zero-size sample"
+                current[0]["sizes"] = sizes
+            elif current[0] is not None and box_type in (b"stco", b"co64"):
+                fh.seek(body); data = fh.read(body_end - body)
+                if len(data) < 8:
+                    return f"{box_type.decode()} too short"
+                count = struct.unpack(">I", data[4:8])[0]
+                width = 4 if box_type == b"stco" else 8
+                if count <= 0 or len(data) < 8 + width * count:
+                    return f"{box_type.decode()} entries truncated"
+                fmt = ">" + ("I" if width == 4 else "Q") * count
+                current[0]["offsets"] = list(struct.unpack(fmt, data[8:8+width*count]))
             pos += box_size
         return None
 
@@ -495,10 +596,23 @@ def _probe_iso(fh, size):
         return None, None, "no ftyp box"
     if duration is None:
         return None, None, "no parseable moov/mvhd duration"
-    if not has_video:
+    if not mdats:
+        return None, None, "no mdat media data (fake header is not a clip)"
+    video = [t for t in tracks if t["video"]]
+    if not video:
         return None, None, "no vide handler track (not a video)"
+    for t in video:
+        if not t["codec"] or t["width"] <= 0 or t["height"] <= 0:
+            return None, None, "video track lacks stsd codec/dimensions (fake header)"
+        if not t["sizes"] or not t["offsets"] or t["stts_samples"] != len(t["sizes"]):
+            return None, None, "video sample table incomplete (stts/stsz/stco mismatch)"
+        total = sum(t["sizes"])
+        if total > sum(e - b for b, e in mdats):
+            return None, None, "declared sample bytes exceed mdat payload (fake header)"
+        for off in t["offsets"]:
+            if not any(b <= off < e for b, e in mdats):
+                return None, None, "sample chunk offset does not point into mdat"
     return "iso", duration, None
-
 
 def _ebml_id(fh):
     first = fh.read(1)
@@ -550,9 +664,11 @@ def _probe_ebml(fh, size):
     if fh.read(4) != b"\x1a\x45\xdf\xa3":
         return None, None, "no EBML signature"
     state = {"doctype": None, "duration": None, "scale": 1_000_000,
-             "video": False}
+             "video": False, "codec": None, "width": 0, "height": 0,
+             "cluster_blocks": 0, "block_bytes": 0}
     masters = {b"\x1a\x45\xdf\xa3", b"\x18\x53\x80\x67", b"\x15\x49\xa9\x66",
-               b"\x16\x54\xae\x6b", b"\xae"}
+               b"\x16\x54\xae\x6b", b"\xae", b"\x1f\x43\xb6\x75",
+               b"\xe0", b"\xa0"}
 
     def walk(start, end, depth, budget):
         pos = start
@@ -593,6 +709,19 @@ def _probe_ebml(fh, size):
                 raw = fh.read(min(esize, 8))
                 if int.from_bytes(raw, "big") == 1:
                     state["video"] = True
+            elif eid == b"\x86":  # CodecID
+                fh.seek(body)
+                state["codec"] = fh.read(min(esize, 64)).decode(
+                    "ascii", "replace").strip("\x00")
+            elif eid in (b"\xb0", b"\xba"):  # PixelWidth / PixelHeight
+                fh.seek(body)
+                raw = fh.read(min(esize, 8))
+                state["width" if eid == b"\xb0" else "height"] = int.from_bytes(raw, "big")
+            elif eid in (b"\xa3", b"\xa1"):  # SimpleBlock / Block
+                if esize <= 4:
+                    return "EBML media block has no frame payload (fake header)"
+                state["cluster_blocks"] += 1
+                state["block_bytes"] += esize
             pos = body_end
             if unknown and eid not in masters:
                 break
@@ -605,11 +734,13 @@ def _probe_ebml(fh, size):
         return None, None, f"EBML DocType is {state['doctype']!r}, not webm/matroska"
     if not state["video"]:
         return None, None, "no video track (TrackType 1)"
-    duration = None
-    if state["duration"] is not None:
-        if state["duration"] <= 0:
-            return None, None, "EBML duration not positive"
-        duration = state["duration"] * state["scale"] / 1e9
+    if not state["codec"] or state["width"] <= 0 or state["height"] <= 0:
+        return None, None, "video track lacks CodecID/PixelWidth/PixelHeight (fake header)"
+    if state["cluster_blocks"] <= 0 or state["block_bytes"] <= 4:
+        return None, None, "no Cluster media blocks (fake header, no frames)"
+    if state["duration"] is None or state["duration"] <= 0:
+        return None, None, "no positive EBML duration"
+    duration = state["duration"] * state["scale"] / 1e9
     return state["doctype"], duration, None
 
 
@@ -619,7 +750,7 @@ def _probe_avi(fh, size):
     head = fh.read(12)
     if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"AVI ":
         return None, None, "no RIFF/AVI signature"
-    state = {"duration": None, "video": False}
+    state = {"duration": None, "video": False, "width": 0, "height": 0, "movi_bytes": 0}
 
     def walk(start, end, depth):
         pos = start
@@ -651,6 +782,18 @@ def _probe_avi(fh, size):
                 fh.seek(body)
                 if fh.read(4) == b"vids":
                     state["video"] = True
+            elif chunk_id == b"strf" and chunk_size >= 16:
+                fh.seek(body)
+                data = fh.read(min(16, chunk_size))
+                # BITMAPINFOHEADER: size(4) width(4) height(4)
+                w, h = struct.unpack("<ii", data[4:12])
+                if w > 0 and h != 0:
+                    state["width"], state["height"] = w, abs(h)
+            elif len(chunk_id) == 4 and chunk_id[2:] in (b"dc", b"db") \
+                    and chunk_id[:2].isdigit():
+                if chunk_size <= 0:
+                    return "AVI movi frame chunk empty (fake header)"
+                state["movi_bytes"] += chunk_size
             pos = body_end + (chunk_size % 2)
         return None
 
@@ -661,6 +804,10 @@ def _probe_avi(fh, size):
         return None, None, "no parseable avih header"
     if not state["video"]:
         return None, None, "no vids stream (not a video)"
+    if state["width"] <= 0 or state["height"] <= 0:
+        return None, None, "video stream lacks strf dimensions (fake header)"
+    if state["movi_bytes"] <= 0:
+        return None, None, "no movi frame chunks (fake header, no frames)"
     return "avi", state["duration"], None
 
 
@@ -1007,6 +1154,140 @@ def freeze_manifest(data, base=None):
     return manifest
 
 
+def _is_text_file(path):
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return False
+    if not raw.strip() or b"\x00" in raw:
+        return False
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _semantic_type_problems(data, verify_base=None):
+    """P1: requirements/storyboard/semantic/type coherence.
+
+    Evidence must be the right kind of thing and say the right kind of
+    thing: settled elements/beats/full-view/frame-zero need sufficient
+    visual evidence whose claim shares keywords with the element/beat;
+    consistency needs a note/diff naming model, storyboard and prompt;
+    evidence file signatures must agree with declared type; storyboard
+    artifact must be a genuine image and prompt artifact readable text.
+    """
+    problems = []
+    def visual_claim(block, text, where):
+        items = [it for it in _sufficient_items(block)
+                 if it.get("type") in VISUAL_EVIDENCE_TYPES]
+        if block.get("status") == "pass" and not items:
+            problems.append(f"{where}: pass needs sufficient visual evidence "
+                            "(frame/contact-sheet), not note/log/other")
+        elif items and text and not any(
+                _claim_matches_label(it.get("claim"), text) for it in items):
+            problems.append(f"{where}: sufficient evidence claim is semantically "
+                            f"unrelated to {text!r}")
+    for el in data.get("settled_elements") or []:
+        visual_claim(el, el.get("description"), f"settled element {el['id']!r}")
+        if not (el.get("requirement_ids") or []):
+            problems.append(f"settled element {el['id']!r}: maps to no requirement "
+                            "(traceability is mandatory, not optional)")
+        for f in ("storyboard_ref", "prompt_ref"):
+            if not (el.get(f) or "").strip():
+                problems.append(f"settled element {el['id']!r}: {f} missing "
+                                "(storyboard/prompt traceability required)")
+    ins = data.get("inspection") or {}
+    if ins.get("full_view"):
+        visual_claim(ins["full_view"], "whole clip inspected", "inspection.full_view")
+    if ins.get("frame_zero"):
+        visual_claim(ins["frame_zero"], "frame zero", "inspection.frame_zero")
+        items = _sufficient_items(ins["frame_zero"])
+        if ins["frame_zero"].get("status") == "pass" and not any(
+                _location_is_frame_specific(it.get("location"), 0.0) for it in items):
+            problems.append("inspection.frame_zero: sufficient evidence location "
+                            "must identify t=0/frame 0 exactly")
+    for b in ins.get("beats") or []:
+        visual_claim(b, b.get("label"), f"beat {b['label']!r}")
+    cons = (data.get("consistency") or {}).get("model_storyboard_prompt")
+    if cons and cons.get("status") == "pass":
+        items = _sufficient_items(cons)
+        if not any(it.get("type") in ("note", "diff", "log") for it in items):
+            problems.append("consistency: pass needs sufficient note/diff/log evidence")
+        if not any(all(w in (it.get("claim") or "").lower()
+                       for w in ("model", "storyboard", "prompt")) for it in items):
+            problems.append("consistency: evidence claim must name model, "
+                            "storyboard and prompt (semantic scope)")
+    if verify_base is not None:
+        for where, block in _all_blocks(data):
+            for item in _sufficient_items(block):
+                ref = item["reference"].strip()
+                target = _resolve_within(Path(verify_base), ref)
+                if target is None or not target.is_file():
+                    continue  # missing/escape already fails in record()
+                typ = item.get("type")
+                if typ in VISUAL_EVIDENCE_TYPES and not probe_image(target):
+                    problems.append(f"{where}: evidence {ref!r} declared {typ} "
+                                    "but is not a genuine still image")
+                elif typ == "clip" and probe_video(target)[2]:
+                    problems.append(f"{where}: evidence {ref!r} declared clip "
+                                    "but is not a genuine video container")
+                elif typ in ("note", "log", "diff") and not _is_text_file(target):
+                    problems.append(f"{where}: evidence {ref!r} declared {typ} "
+                                    "but is not readable UTF-8 text")
+        artifacts = data.get("artifacts") or {}
+        for name, kind in (("storyboard", "image"), ("prompt", "text")):
+            art = artifacts.get(name) or {}
+            ref = (art.get("reference") or "").strip()
+            if not ref:
+                continue
+            target = _resolve_within(Path(verify_base), ref)
+            if target is None or not target.is_file():
+                continue
+            if kind == "image" and not probe_image(target):
+                problems.append(f"artifact 'storyboard': {ref!r} is not a "
+                                "genuine still image")
+            if kind == "text" and not _is_text_file(target):
+                problems.append(f"artifact 'prompt': {ref!r} is not readable "
+                                "UTF-8 text")
+    return problems
+
+
+def _mandatory_sampling_problems(data, duration=None):
+    """Frame zero and half-second frames around every beat are mandatory."""
+    problems = []
+    sampling = (data.get("inspection") or {}).get("sampling") or {}
+    frames = sampling.get("frames_checked") or []
+    times = [fr.get("time_s") for fr in frames if isinstance(fr, dict)
+             and isinstance(fr.get("time_s"), (int, float))]
+    def has(t):
+        return any(abs(x - t) <= 0.051 for x in times)
+    if not has(0.0):
+        problems.append("inspection.sampling: frame zero (t=0) sample is mandatory")
+    seen = []
+    for t in times:
+        if any(abs(t - x) <= 0.051 for x in seen):
+            problems.append(f"inspection.sampling: duplicate sampled time {t}s")
+        seen.append(t)
+    for b in (data.get("inspection") or {}).get("beats") or []:
+        t = b.get("time_s")
+        if not isinstance(t, (int, float)):
+            continue
+        required = {round(max(0.0, t - 0.5), 3), round(float(t), 3)}
+        upper = t + 0.5
+        if duration is None or upper <= duration + 0.051:
+            required.add(round(upper, 3))
+        elif duration is not None:
+            required.add(round(float(duration), 3))
+        for r in sorted(required):
+            if not has(r):
+                problems.append(
+                    f"inspection.sampling: mandatory half-second sample at {r}s "
+                    f"around beat {b.get('label')!r} ({t}s) missing")
+    return problems
+
+
 def gate(data, verify_base=None):
     failures, withholds = [], []
 
@@ -1054,10 +1335,26 @@ def gate(data, verify_base=None):
     mapped = set()
     for el in elements:
         mapped.update(el.get("requirement_ids") or [])
-    for req in data.get("requirements") or []:
-        if req.get("mandatory", True) and req["id"] not in mapped:
-            withholds.append(f"requirement {req['id']!r}: mandatory but unmapped to any "
-                             "settled element (traceability)")
+    reqs = data.get("requirements") or []
+    if not reqs:
+        withholds.append("requirements: empty — record mandatory requirements "
+                         "before generation (traceability)")
+    if reqs and not any(r.get("mandatory", True) for r in reqs):
+        withholds.append("requirements: no mandatory requirement recorded")
+    seen_desc = set()
+    for req in reqs:
+        desc = " ".join((req.get("description") or "").lower().split())
+        if desc in seen_desc:
+            withholds.append(f"requirement {req['id']!r}: duplicate requirement "
+                             "description (semantic duplicate)")
+        seen_desc.add(desc)
+        if req.get("mandatory", True):
+            if req["id"] not in mapped:
+                withholds.append(f"requirement {req['id']!r}: mandatory but unmapped to any "
+                                 "settled element (traceability)")
+            if not (req.get("source") or "").strip():
+                withholds.append(f"requirement {req['id']!r}: mandatory requirement "
+                                 "needs a recorded source")
 
     ins = data.get("inspection") or {}
     if ins.get("full_view") is None:
@@ -1105,6 +1402,7 @@ def gate(data, verify_base=None):
                             f"{c.get('description', '')} (storyboard/prompt/model "
                             "contradiction cannot pass)")
 
+    withholds.extend(_semantic_type_problems(data, verify_base=verify_base))
     if not data.get("failure_patterns_checked"):
         withholds.append("failure_patterns_checked: empty — check against failure-pattern catalog")
 
@@ -1159,6 +1457,9 @@ def gate(data, verify_base=None):
                                     f"beat {b['label']!r} at {b['time_s']}s is beyond "
                                     f"clip duration {duration:.3f}s")
 
+    withholds.extend(_mandatory_sampling_problems(
+        data, duration=(clip_info or {}).get("duration_s")))
+
     # Freeze / manifest integrity
     freeze = data.get("freeze")
     if freeze:
@@ -1166,6 +1467,13 @@ def gate(data, verify_base=None):
         if _sha_bytes(_canonical(body)) != freeze.get("manifest_sha256"):
             failures.append("freeze manifest: digest mismatch — manifest tampered")
         else:
+            expected = manifest_body(data, base=verify_base)
+            for field, want in expected.items():
+                if freeze.get(field) != want:
+                    failures.append(
+                        f"freeze field {field!r}: does not match recomputed "
+                        "manifest (freeze fields are integrity-checked, not "
+                        "self-certifying; re-freeze required)")
             if freeze.get("checklist_sha256") != checklist_digest(data):
                 failures.append("freeze: checklist/prompt/evidence record changed after "
                                 "freeze — approval does not transfer; re-freeze required")

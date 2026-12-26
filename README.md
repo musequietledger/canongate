@@ -61,12 +61,17 @@ claim instead of evidence.
     agreeing with the container, sampled/beat times within its
     duration where parseable. A renamed PNG/text/empty file FAILs.
     `artifacts: {}` cannot pass and the clip cannot be configured away.
-    Storyboard/prompt/reference artifacts are required only when
-    configured (`required_artifacts` list or per-artifact
+    Storyboard and prompt artifacts are always required alongside
+    the clip (reference only when configured (`required_artifacts` list or per-artifact
     `"required": true`); a missing required artifact withholds.
 11. **Freeze binds approval.** `freeze` hash-binds checklist, evidence
     and artifacts (prompt/storyboard/clip) into a manifest whose digest
-    travels in the report. Changed files do not inherit approval.
+    travels in the report. Changed files do not inherit approval, and
+    freeze fields are recomputed at check time, not self-certifying.
+    Frame-zero and half-second samples around every beat are mandatory;
+    requirements need sources, every element maps to a requirement and
+    names storyboard/prompt refs, and evidence type/claim must match
+    what it purports to prove (semantic/type coherence).
 12. **Hash integrity != reviewer authenticity.** Seals prove bytes are
     unchanged since sealing. They do not prove who reviewed them, that
     evidence came from this clip/take, or that a sufficiency judgement
@@ -174,7 +179,7 @@ protocol, and the failure-pattern catalog.
 
 ## Status
 
-Version 0.2.3, local-first. (0.2.3: clip must be a genuine readable
+Version 0.2.4, local-first. (0.2.4: deeper video validation — fake headers without media data/sample tables fail; frame-zero and half-second beat sampling mandatory; freeze fields recomputed, not self-certifying; requirements/storyboard/semantic/type coherence. 0.2.3: clip must be a genuine readable
 video container, sampled frames need distinct frame-specific visual
 evidence. 0.2.2: clip artifact mandatory and
 hash-bound for PASS, other artifacts configurable-required; sampled

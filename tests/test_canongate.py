@@ -1056,3 +1056,136 @@ class Audit023RegressionTests(unittest.TestCase):
         self.assertIn("does not decode the clip", text)
         self.assertIn("container: iso", text)
         self.assertIn("frames not decoded", text)
+
+
+class Audit024RegressionTests(unittest.TestCase):
+    """v0.2.4: fake headers, mandatory sampling, freeze fields, P1."""
+
+    def _box(self, typ, payload):
+        import struct
+        return struct.pack(">I4s", 8 + len(payload), typ) + payload
+
+    def test_fake_mp4_header_without_mdat_fails(self):
+        import struct
+        mvhd = self._box(b"mvhd", b"\x00\x00\x00\x00" + b"\x00" * 8
+                         + struct.pack(">II", 1000, 10000) + b"\x00" * 80)
+        hdlr = self._box(b"hdlr", b"\x00" * 8 + b"vide" + b"\x00" * 12)
+        fake = (self._box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2")
+                + self._box(b"moov", mvhd + self._box(
+                    b"trak", self._box(b"mdia", hdlr))))
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "fake.mp4"
+            target.write_bytes(fake)
+            _c, _d, problem = canongate.probe_video(target)
+            self.assertIsNotNone(problem)
+            self.assertIn("mdat", problem)
+
+    def test_mp4_sample_offset_outside_mdat_fails(self):
+        data = (EXAMPLE.parent / "clips/lighthouse-keeper-take1.mp4").read_bytes()
+        # Corrupt the single stco entry to point at the ftyp box.
+        idx = data.index(b"stco")
+        import struct
+        patched = bytearray(data)
+        patched[idx + 8:idx + 12] = struct.pack(">I", 1)      # entry count
+        patched[idx + 12:idx + 16] = struct.pack(">I", 0)     # offset 0
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "patched.mp4"
+            target.write_bytes(bytes(patched))
+            _c, _d, problem = canongate.probe_video(target)
+            self.assertIsNotNone(problem)
+            self.assertIn("mdat", problem)
+
+    def test_missing_frame_zero_sample_withholds(self):
+        data = load_example()
+        frames = data["inspection"]["sampling"]["frames_checked"]
+        data["inspection"]["sampling"]["frames_checked"] = [
+            f for f in frames if f["time_s"] != 0.0]
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        self.assertTrue(any("frame zero" in w and "mandatory" in w
+                            for w in result["withholds"]))
+
+    def test_missing_half_second_around_beat_withholds(self):
+        data = load_example()
+        frames = data["inspection"]["sampling"]["frames_checked"]
+        data["inspection"]["sampling"]["frames_checked"] = [
+            f for f in frames if f["time_s"] != 4.0]  # beat 4.5 needs 4.0
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        self.assertTrue(any("half-second" in w for w in result["withholds"]))
+
+    def test_freeze_field_tamper_with_recomputed_digest_fails(self):
+        data = load_example()
+        data["freeze"] = canongate.freeze_manifest(data, base=EXAMPLE.parent)
+        self.assertEqual(canongate.gate(
+            data, verify_base=EXAMPLE.parent)["verdict"], "PASS")
+        data["freeze"]["scene_id"] = "someone-elses-scene"
+        body = {k: v for k, v in data["freeze"].items()
+                if k != "manifest_sha256"}
+        data["freeze"]["manifest_sha256"] = canongate._sha_bytes(
+            canongate._canonical(body))
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertTrue(any("freeze field" in f for f in result["failures"]))
+
+    def test_freeze_unknown_field_invalid(self):
+        data = load_example()
+        data["freeze"] = canongate.freeze_manifest(data, base=EXAMPLE.parent)
+        data["freeze"]["approved_by"] = "trust-me"
+        self.assertTrue(any("freeze" in e for e in canongate.validate(data)))
+
+    def test_requirements_p1_withholds(self):
+        for mutate in (
+                lambda d: d.update(requirements=[]),
+                lambda d: d["requirements"][0].update(source=""),
+                lambda d: d["settled_elements"][0].update(requirement_ids=[]),
+                lambda d: d["settled_elements"][0].update(storyboard_ref=""),
+                lambda d: d["settled_elements"][0].update(prompt_ref="")):
+            data = load_example()
+            mutate(data)
+            result = canongate.gate(data, verify_base=EXAMPLE.parent)
+            self.assertEqual(result["verdict"], "WITHHOLD", result)
+
+    def test_storyboard_prompt_artifacts_always_required(self):
+        data = load_example()
+        data["required_artifacts"] = ["clip"]
+        for name in ("storyboard", "prompt"):
+            data["artifacts"][name]["required"] = False
+            data["artifacts"][name]["reference"] = ""
+            data["artifacts"][name].pop("sha256", None)
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        self.assertTrue(any("storyboard" in w for w in result["withholds"]))
+
+    def test_semantic_unrelated_element_claim_withholds(self):
+        data = load_example()
+        data["settled_elements"][0]["evidence_items"][0]["claim"] = \
+            "Banana bread recipe with walnuts"
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        self.assertTrue(any("semantically unrelated" in w
+                            for w in result["withholds"]))
+
+    def test_type_mismatches_withhold(self):
+        # Element pass on a note; storyboard artifact is text;
+        # consistency claim omits prompt.
+        data = load_example()
+        data["settled_elements"][0]["evidence_items"][0]["type"] = "note"
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        data = load_example()
+        import hashlib
+        ref = "notes/prompt-v1.md"
+        data["artifacts"]["storyboard"] = {
+            "reference": ref, "required": True,
+            "sha256": hashlib.sha256((EXAMPLE.parent / ref).read_bytes()).hexdigest()}
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        self.assertTrue(any("storyboard" in w and "image" in w
+                            for w in result["withholds"]))
+        data = load_example()
+        data["consistency"]["model_storyboard_prompt"]["evidence_items"][0]["claim"] = \
+            "Model and storyboard agree"
+        result = canongate.gate(data, verify_base=EXAMPLE.parent)
+        self.assertEqual(result["verdict"], "WITHHOLD")
+        self.assertTrue(any("consistency" in w for w in result["withholds"]))
