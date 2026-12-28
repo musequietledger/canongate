@@ -14,6 +14,13 @@ was actually inspected **afterwards**, and refuses to call a result PASS
 while any settled element is failed, unverified, or supported only by a
 claim instead of evidence.
 
+## Start in one minute
+
+Copy `skill/canongate/` into your agent's skills directory — that is
+the whole adoption. Five-minute first task: [GUIDE.md](GUIDE.md).
+The code below is the optional mechanical layer for when you want
+hash-sealed evidence and a verdict that cannot be talked around.
+
 ## Principles
 
 1. **Checklist before generation, not after.** Settled elements are written
